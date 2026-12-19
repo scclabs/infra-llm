@@ -25,4 +25,4 @@ spec:
       cpu: "16"
       memory: 32Gi
   storageLimit: 80Gi
-  timeout: 2h
+  timeout: 1h
