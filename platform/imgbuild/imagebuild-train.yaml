@@ -1,7 +1,8 @@
-# Build the unified Qwen4-35B-A3B training & RL image in-cluster via scclabs/imgbuild.
-# Uses inline Dockerfile (avoids GitHub clone latency inside China cluster) and builds
-# on top of `vllm/vllm-openai:qwen4` (or Harbor-cached `infra-llm/vllm-qwen4:v0.1.0`).
-# Pushes to `cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0`.
+# Fast, zero-Docker-Hub training & GRPO image for Qwen/Qwen4-35B-A3B on RTX 5090 (sm_120).
+# Builds directly from Harbor-local CUDA 13.0 + Blackwell sm_120 PyTorch/vLLM base image
+# (`cr.dev1.bz1.paratera.com:7443/maas/vllm/vllm-openai:v0.27.1`) and installs the Qwen4
+# fine-tuning & native ms-swift GRPO stack (transformers>=5.26.0, ms-swift, peft,
+# liger-kernel, trl, tiktoken, qwen-vl-utils, flash-linear-attention) via Tsinghua PyPI.
 apiVersion: imgbuild.scclabs.dev/v1alpha1
 kind: ImageBuild
 metadata:
@@ -10,31 +11,20 @@ metadata:
 spec:
   source:
     dockerfile: |
-      FROM vllm/vllm-openai:qwen4
+      FROM cr.dev1.bz1.paratera.com:7443/maas/vllm/vllm-openai:v0.27.1
 
       ENV DEBIAN_FRONTEND=noninteractive \
           PIP_NO_CACHE_DIR=1 \
           PIP_DISABLE_PIP_VERSION_CHECK=1 \
           PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
           PIP_TRUSTED_HOST=pypi.tuna.tsinghua.edu.cn \
-          PYTHONUNBUFFERED=1 \
-          TORCH_CUDA_ARCH_LIST="12.0"
+          UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+          PYTHONUNBUFFERED=1
 
-      RUN apt-get update && apt-get install -y --no-install-recommends \
-          git \
-          curl \
-          iproute2 \
-          ethtool \
-          ibverbs-utils \
-          infiniband-diags \
-          rdma-core \
-          perftest \
-          pciutils \
-          numactl \
-          jq \
-          && rm -rf /var/lib/apt/lists/*
-
-      RUN pip install --prefer-binary --upgrade \
+      # Note: Omit verl from the transformers>=5.26 environment (verl<=0.10 pins transformers<5.19).
+      # Use ms-swift's native FSDP2 SFT + native GRPO (`swift rlhf --rlhf_type grpo`) for qwen4_moe.
+      # Keep base image's CUDA 13.0 torch intact via --no-deps / constraints or uv resolution.
+      RUN uv pip install --system --no-cache --upgrade \
             "transformers>=5.26.0" \
             "accelerate>=1.5.0" \
             "peft>=0.20.0" \
@@ -44,7 +34,8 @@ spec:
             "qwen-vl-utils>=0.0.14" \
             "datasets>=3.4.0" \
             "pyyaml>=6.0.2" \
-            "verl>=0.9.0"
+            "flash-linear-attention>=0.6.0" && \
+          python3 -c "import torch, transformers, swift, peft, tiktoken; print('OK:', torch.__version__, transformers.__version__, swift.__version__)"
 
       ENTRYPOINT []
       WORKDIR /workspace

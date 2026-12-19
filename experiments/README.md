@@ -6,7 +6,7 @@ All evaluation baselines, SFT runs, RLVR/GRPO runs, and ablations are tracked ch
 
 | Run ID | Model / Checkpoint | Stage | Base | Overall | AI Infra / RDMA | Linux / Storage / Net | K8s Ops & Sched | Infra Dev (Go/eBPF/IaC) | Avg Latency / Decode | Log |
 | --- | --- | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
-| `target-carbon` | Gemini 4 Carbon | Target Ceiling | — | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | — | _M2_ |
+| `target-carbon` | Gemini 4 Carbon | Target Ceiling (Blind) | — | **97.2%** | 93.6% | 96.4% | 98.8% | 100.0% | — | [`gemini-4-carbon-infrabench-v1.json`](../eval/results/gemini-4-carbon-infrabench-v1.json) |
 | `base-qwen4-35b` | `Qwen/Qwen4-35B-A3B` | Zero-shot Base | `Qwen4-35B-A3B` | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _M2_ |
 | `base-qwen38-27b` | `Qwen/Qwen3.8-27B` | Dense Ref (Opt) | `Qwen3.8-27B` | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _M2_ |
 | `sft-v1-lora` | `infra-llm-35b-a3b-sft-v1` | SFT (FSDP2 LoRA) | `Qwen4-35B-A3B` | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _M3_ |

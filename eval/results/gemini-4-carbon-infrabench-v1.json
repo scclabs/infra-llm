@@ -1,0 +1,1252 @@
+{
+  "model": "gemini-4-carbon",
+  "benchmark": "eval/benchmarks/infrabench_v1.jsonl",
+  "num_tasks": 40,
+  "overall_score": 97.2,
+  "domain_scores": {
+    "ai-infra-rdma-gpu": 93.6,
+    "infra-dev-go-iac": 100.0,
+    "kubernetes-scheduling-ops": 98.8,
+    "linux-storage-ebpf": 96.4
+  },
+  "exec_passed": 32,
+  "exec_total": 32,
+  "results": [
+    {
+      "id": "ib-ai-001",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Identifies QoS trust mode reset from DSCP to PCP causing DSCP 26 (TC 104) mismatch",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why DCQCN ECN/CNP was zero leading to lossless PFC buffer saturation",
+          "passed": true
+        },
+        {
+          "criterion": "Explains NCCL_IB_TC=104 TOS-to-DSCP bit shift (104 >> 2 = DSCP 26)",
+          "passed": true
+        },
+        {
+          "criterion": "Includes mlnx_qos or lldptool/sysfs commands to configure DSCP trust and PFC on prio 3",
+          "passed": true
+        },
+        {
+          "criterion": "Includes hardware counter verification and persistence across reboot",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-002",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains PCIe ACS ReqRedir/UpstreamFwd forcing P2P TLP packets up to Root Complex / IOMMU",
+          "passed": true
+        },
+        {
+          "criterion": "Identifies kernel IOMMU passthrough parameter iommu=pt or amd_iommu=on iommu=pt",
+          "passed": true
+        },
+        {
+          "criterion": "Addresses RTX 5090 / GeForce P2P BAR limitation vs SHM (NCCL_SHM_USE_CUDA_MEMCPY / NCCL_P2P_LEVEL)",
+          "passed": true
+        },
+        {
+          "criterion": "Provides setpci ACS disable mechanic or BIOS ACS / AER tuning and nvidia-smi topo -m verification",
+          "passed": true
+        },
+        {
+          "criterion": "Addresses dual-socket NUMA / Infinity Fabric / GMI bottleneck and CPU core binding",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-003",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Identifies RLIMIT_MEMLOCK (ulimit -l) locked/pinned memory limit causing ibv_reg_mr ENOMEM",
+          "passed": true
+        },
+        {
+          "criterion": "Identifies default 64Mi Kubernetes container /dev/shm tmpfs limit causing posix_fallocate ENOSPC",
+          "passed": true
+        },
+        {
+          "criterion": "Configures memory-backed emptyDir mounted at /dev/shm with adequate sizeLimit in YAML",
+          "passed": true
+        },
+        {
+          "criterion": "Includes IPC_LOCK capability (and explains containerd/CRI memlock ulimit) without privileged: true",
+          "passed": true
+        },
+        {
+          "criterion": "Requests both nvidia.com/gpu and rdma/rdma_shared_device_a in resources",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-004",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Correctly explains Xid 63 (pending HBM row remap on DBE) vs Xid 64 (row remapper failure / table exhausted requiring RMA)",
+          "passed": true
+        },
+        {
+          "criterion": "Correctly explains Xid 79 (GPU fallen off PCIe bus / link down / power or thermal hardware fault)",
+          "passed": true
+        },
+        {
+          "criterion": "Queries ROW_REMAPPER and ECC details via nvidia-smi or lspci",
+          "passed": true
+        },
+        {
+          "criterion": "Cordons and taints the unhealthy Kubernetes node safely in the bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Notes GPU reset limits (Xid 79 requires cold reboot / power cycle and Xid 64 requires GPU replacement/RMA)",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-005",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.8,
+      "checklist_score": 0.8,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Computes exact per-token KV cache size = 2 * 80 * 8 * 128 * 1 = 131,072 bytes (128 KiB/token total, 32 KiB/GPU)",
+          "passed": true
+        },
+        {
+          "criterion": "Computes per-GPU weight shard (35 GB) and available KV cache pool (~32 GB/GPU or ~128 GB total)",
+          "passed": true
+        },
+        {
+          "criterion": "Computes per-sequence peak KV cache (~2.25 GiB / 2.42 GB) and max concurrency (~52 to 57 sequences)",
+          "passed": false
+        },
+        {
+          "criterion": "Explains compute-bound Prefill interference causing ITL spikes and Chunked Prefill mitigation",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Automatic Prefix Caching (APC) and RDMA KV transfer in P/D Disaggregation (NIXL / Mooncake)",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-006",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Uses valid Kueue API group kueue.x-k8s.io/v1beta1 (or v1alpha1 for Topology if noted)",
+          "passed": true
+        },
+        {
+          "criterion": "Defines Topology and ResourceFlavor binding topologyName for rack/block locality",
+          "passed": true
+        },
+        {
+          "criterion": "Defines ClusterQueue with cohort and preemption (reclaimWithinCohort / withinClusterQueue)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains All-or-Nothing gang admission via suspend: true until full PodSet quota is reserved",
+          "passed": true
+        },
+        {
+          "criterion": "Explains TAS podset-required-topology or podset-preferred-topology annotation",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-007",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Linux ARP flux on multi-NIC same-subnet interfaces and sets arp_ignore=1/2 and arp_announce=2",
+          "passed": true
+        },
+        {
+          "criterion": "Explains strict reverse-path filtering dropping asymmetric ARP/UDP 4791 and sets rp_filter=0 or 2",
+          "passed": true
+        },
+        {
+          "criterion": "Distinguishes RoCEv1 (L2 Ethertype 0x8915) at GID 0 from RoCEv2 (UDP/4791 IPv4-mapped ::ffff:x.x.x.x, typically GID 3)",
+          "passed": true
+        },
+        {
+          "criterion": "Reads sysfs /sys/class/infiniband/*/ports/1/gids and gid_attrs/types in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Mentions persistent sysctl.d configuration or policy routing / per-rail subnet best practice",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-008",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.8,
+      "checklist_score": 0.8,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains asymmetric torch.compile guard failure / recompilation on subset of ranks delaying collective launch",
+          "passed": true
+        },
+        {
+          "criterion": "Explains unsynchronized Python Generation-2 GC freezing CPU CUDA kernel/NCCL enqueue threads on random ranks",
+          "passed": true
+        },
+        {
+          "criterion": "Uses TORCH_LOGS (recompiles/guards) and NCCL FlightRecorder (TORCH_NCCL_TRACE_BUFFER_SIZE / TORCH_NCCL_DUMP_ON_TIMEOUT)",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends fixed sequence length bucketing / padding or mark_dynamic to eliminate runtime recompiles",
+          "passed": true
+        },
+        {
+          "criterion": "Specifies deterministic synchronized periodic gc.collect() across all ranks at fixed step intervals",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-009",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Identifies host daemons (dcgm / nv-hostengine / dcgm-exporter / nvidia-persistenced) holding /dev/nvidia3 FDs",
+          "passed": true
+        },
+        {
+          "criterion": "Explains MIG hardware slice placement alignment (4g.40gb requires aligned start index 0; placing three 1g.10gb first fragments the 4-slice span)",
+          "passed": true
+        },
+        {
+          "criterion": "Orders 4g.40gb before 1g.10gb in nvidia-smi mig -cgi command (4g.40gb,1g.10gb,1g.10gb,1g.10gb)",
+          "passed": false
+        },
+        {
+          "criterion": "Stops/restarts host GPU telemetry service cleanly around nvidia-smi -i 3 -mig 1 and -r/--gpu-reset",
+          "passed": true
+        },
+        {
+          "criterion": "Verifies MIG GI/CI layout with nvidia-smi mig -lgi / -lci or nvidia-smi -L",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-ai-010",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains NVIDIA IMEX (Internode Memory Exchange) daemon & channel security isolation preventing cross-tenant GPU memory snooping",
+          "passed": true
+        },
+        {
+          "criterion": "Uses Kubernetes DRA API group resource.k8s.io/v1beta1 and ResourceClaimTemplate",
+          "passed": true
+        },
+        {
+          "criterion": "Binds ResourceClaimTemplate in Pod spec.resourceClaims and container resources.claims",
+          "passed": true
+        },
+        {
+          "criterion": "References NVIDIA DRA driver (gpu.nvidia.com or compute-domain.nvidia.com)",
+          "passed": true
+        },
+        {
+          "criterion": "Uses an immutable container image tag (no :latest)",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-001",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Ignores NotFound errors cleanly (client.IgnoreNotFound(err) or apierrors.IsNotFound)",
+          "passed": true
+        },
+        {
+          "criterion": "Separates metadata/finalizer r.Update (or Patch) from subresource r.Status().Update (or Status().Patch) with conflict handling",
+          "passed": true
+        },
+        {
+          "criterion": "Removes finalizer ONLY AFTER cleanupExternalResources succeeds without error on DeletionTimestamp != nil",
+          "passed": true
+        },
+        {
+          "criterion": "Returns error to controller-runtime workqueue for exponential backoff instead of crashing process with log.Fatal/os.Exit",
+          "passed": true
+        },
+        {
+          "criterion": "Provides complete self-contained Go package passing gofmt",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-002",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Eliminates unbuffered channel goroutine leak via errgroup.WithContext (+ SetLimit) or buffered channel + WaitGroup wait before return",
+          "passed": true
+        },
+        {
+          "criterion": "Eliminates slice append data race using pre-allocated slice indexed by goroutine slot results[i] (or mutex)",
+          "passed": true
+        },
+        {
+          "criterion": "Propagates cancellation using http.NewRequestWithContext(ctx, ...)",
+          "passed": true
+        },
+        {
+          "criterion": "Drains (bounded io.Copy to io.Discard) and closes resp.Body via defer to enable TCP keep-alive reuse",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces bounded concurrency and HTTP timeout safety",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-003",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains slice header backing-array pointer retention beyond len up to cap and clears elements (clear(batch) or nil loop) before batch[:0]",
+          "passed": true
+        },
+        {
+          "criterion": "Explains 4MiB backing array pinning by small sub-slice and detaches copy via bytes.Clone or make+copy",
+          "passed": true
+        },
+        {
+          "criterion": "Replaces hot-loop time.After with reusable time.NewTimer + Stop() / Reset()",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Go slice {Data, Len, Cap} GC reachability scanning across backing array",
+          "passed": true
+        },
+        {
+          "criterion": "Outputs a complete, valid Go package batcher",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-004",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Uses apiextensions.k8s.io/v1 CustomResourceDefinition for traintasks.training.scclabs.dev",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces cross-field CEL rule self.minNodes <= self.maxNodes via x-kubernetes-validations",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces immutability on datasetRef using CEL transition rule self == oldSelf",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces image tag/digest rule rejecting :latest in CEL",
+          "passed": true
+        },
+        {
+          "criterion": "Enables subresources.status and defines additionalPrinterColumns",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-005",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Filters Informer list/watch with LabelSelector (NewFilteredSharedInformerFactory / TweakListOptions) and/or SetTransform",
+          "passed": true
+        },
+        {
+          "criterion": "Enqueues namespace/name string keys (cache.MetaNamespaceKeyFunc / SplitMetaNamespaceKey) so workqueue coalesces duplicate updates",
+          "passed": true
+        },
+        {
+          "criterion": "Uses defer queue.Done(key) immediately after queue.Get() to prevent permanent key wedging",
+          "passed": true
+        },
+        {
+          "criterion": "Calls queue.Forget(key) on success and queue.AddRateLimited(key) on retryable error",
+          "passed": true
+        },
+        {
+          "criterion": "Reads latest state from local informer indexer/lister (DeepCopy before mutation) rather than mutating cached pointer",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-006",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why client-side lease checks are race-prone under GC/network pauses without server-enforced fencing tokens",
+          "passed": true
+        },
+        {
+          "criterion": "Monitors <-session.Done() to cancel the active leader loop immediately when lease keepalive fails",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces atomic server-side etcd Txn comparing election key CreateRevision == expected revision",
+          "passed": true
+        },
+        {
+          "criterion": "Handles TxnResp.Succeeded == false as immediate leadership loss (fenced out)",
+          "passed": true
+        },
+        {
+          "criterion": "Resigns cleanly on graceful shutdown using bounded context (not already-canceled ctx)",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-007",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains count.index shift causing Terraform to destroy/replace or forcefully rename/rebind gpu-03..gpu-05 and wipe osd_data volumes",
+          "passed": true
+        },
+        {
+          "criterion": "Refactors count to for_each keyed by stable node hostname (toset(var.gpu_nodes) or map)",
+          "passed": true
+        },
+        {
+          "criterion": "Demonstrates declarative Terraform moved { from = ...[0] to = ...[\"gpu-01\"] } blocks for zero-downtime state refactoring",
+          "passed": true
+        },
+        {
+          "criterion": "Fixes credential leakage via sensitive = true / ephemeral = true and passing token via environment variable instead of CLI string interpolation",
+          "passed": true
+        },
+        {
+          "criterion": "Adds lifecycle { prevent_destroy = true } protection on stateful storage_volume resources",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-008",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains asynchronous race between Kubelet SIGTERM and EndpointSlice / Cilium BPF LB map removal across nodes",
+          "passed": true
+        },
+        {
+          "criterion": "Separates /readyz (flipped to 503 via atomic.Bool on SIGTERM) from /livez",
+          "passed": true
+        },
+        {
+          "criterion": "Waits propagation drain delay AFTER flipping readiness false and BEFORE calling srv.Shutdown",
+          "passed": true
+        },
+        {
+          "criterion": "Sets ReadHeaderTimeout on http.Server to defend against Slowloris attacks",
+          "passed": true
+        },
+        {
+          "criterion": "Aligns propagation delay + Shutdown timeout < Kubernetes terminationGracePeriodSeconds before SIGKILL",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-009",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains 262144-byte limit on kubectl.kubernetes.io/last-applied-configuration and migrates to Server-Side Apply (--server-side --force-conflicts)",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces Pod Security Restricted: runAsNonRoot: true, seccompProfile: RuntimeDefault, allowPrivilegeEscalation: false",
+          "passed": true
+        },
+        {
+          "criterion": "Drops ALL Linux capabilities (drop: [\"ALL\"])",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces readOnlyRootFilesystem: true with emptyDir mounted at /tmp",
+          "passed": true
+        },
+        {
+          "criterion": "Uses immutable pinned image tag (v0.10.0) and defines livenessProbe + readinessProbe",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-go-010",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Go two-word interface representation (itab/type != nil, data == nil) making err != nil evaluate true on typed-nil pointer",
+          "passed": true
+        },
+        {
+          "criterion": "Creates temporary file in the SAME directory as target (os.CreateTemp(filepath.Dir(dest), ...)) so os.Rename stays on same filesystem without EXDEV",
+          "passed": true
+        },
+        {
+          "criterion": "Calls tmpFile.Sync() AND explicitly checks tmpFile.Close() error BEFORE os.Rename",
+          "passed": true
+        },
+        {
+          "criterion": "Cleans up temporary file (os.Remove) on failure path via deferred error guard",
+          "passed": true
+        },
+        {
+          "criterion": "Returns explicit untyped nil on success and syncs parent directory entry for crash durability",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-001",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Fetches latest MVCC revision and executes etcdctl compact before defrag",
+          "passed": false
+        },
+        {
+          "criterion": "Explains defrag stop-the-world bbolt lock freeze and defrags followers sequentially BEFORE moving leadership away from leader",
+          "passed": true
+        },
+        {
+          "criterion": "Disarms NOSPACE alarm via etcdctl alarm disarm AFTER compact and defrag free quota space",
+          "passed": true
+        },
+        {
+          "criterion": "Passes explicit mTLS authentication flags (--cacert, --cert, --key) and --endpoints",
+          "passed": true
+        },
+        {
+          "criterion": "Verifies final dbSize vs dbSizeInUse and alarm list via endpoint status",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-002",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains circular bootstrap dependency where webhook pod creation itself triggers the dead webhook with failurePolicy: Fail",
+          "passed": true
+        },
+        {
+          "criterion": "Excludes kube-system and security-system via namespaceSelector using kubernetes.io/metadata.name NotIn",
+          "passed": true
+        },
+        {
+          "criterion": "Sets tight timeoutSeconds (1-5s), sideEffects: None, and admissionReviewVersions: [\"v1\"]",
+          "passed": true
+        },
+        {
+          "criterion": "Defines policy/v1 PodDisruptionBudget with minAvailable: 2 (or maxUnavailable: 1 for >=3 replicas)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why timeoutSeconds: 30 exhausts kube-apiserver inflight request queues (APF) during webhook brownouts",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-003",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Envoy ext_proc integration with Endpoint Picker (EPP) selecting optimal pod endpoint dynamically",
+          "passed": true
+        },
+        {
+          "criterion": "Explains composite LLM routing signals: KV cache utilization, waiting queue depth, and Prefix/LoRA affinity",
+          "passed": true
+        },
+        {
+          "criterion": "Explains criticality-based load shedding protecting Critical traffic over Sheddable batch requests under saturation",
+          "passed": true
+        },
+        {
+          "criterion": "Defines InferencePool and InferenceModel under inference.networking.x-k8s.io",
+          "passed": true
+        },
+        {
+          "criterion": "Defines Gateway API HTTPRoute referencing InferencePool in backendRefs",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-004",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Contrasts resourceVersion=\"\" (bypasses watch cache, forces linearizable quorum read from etcd + huge heap serialization) vs resourceVersion=\"0\" (served from apiserver watch cache)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains memory amplification (1500 concurrent ~110MiB pod list buffers/marshaling allocations overwhelming Go GC & heap)",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends fieldSelector spec.nodeName (or metadata-only PartialObjectMetadata / SetTransform) to cut payload size per node",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Kubernetes WatchList (SendInitialEvents=true + allowWatchBookmarks) streaming initial state instead of monolithic LIST snapshot",
+          "passed": true
+        },
+        {
+          "criterion": "Explains APF bulkhead isolation via dedicated FlowSchema matching the ServiceAccount + low-concurrency PriorityLevelConfiguration",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-005",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Defines ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding under admissionregistration.k8s.io/v1",
+          "passed": true
+        },
+        {
+          "criterion": "Checks hostNetwork, hostPID, and hostIPC safely using has() or == true guards in CEL",
+          "passed": true
+        },
+        {
+          "criterion": "Blocks hostPath across spec.volumes safely using has(object.spec.volumes) and .all()",
+          "passed": true
+        },
+        {
+          "criterion": "Validates image immutability (rejecting :latest and untagged images) across containers, initContainers, and ephemeralContainers",
+          "passed": true
+        },
+        {
+          "criterion": "Binds policy with validationActions: [Deny] and namespaceSelector tenant.scclabs.dev/isolation: strict",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-006",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains PLEG Relist 3-minute health threshold blocking when CRI ListPodSandbox/ListContainers or volume stat hangs",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why restarting kubelet cannot clear kernel D-state uninterruptible I/O wait on dead NFS mount",
+          "passed": true
+        },
+        {
+          "criterion": "Probes CRI latency safely with timeout (e.g. crictl --timeout or timeout cmd) in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects D-state processes and kernel stack (/proc/$PID/stack or wchan) in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Demonstrates safe stale NFS recovery / lazy unmount (umount -l / umount -f) without wiping /var/lib/containerd",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-007",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Immediate PVC provisioning binding AZ randomly before pod topology scheduling vs WaitForFirstConsumer",
+          "passed": true
+        },
+        {
+          "criterion": "Fixes PodDisruptionBudget from minAvailable: 100% to maxUnavailable: 1 (or minAvailable: 5)",
+          "passed": true
+        },
+        {
+          "criterion": "Includes matchLabelKeys: [controller-revision-hash] on topologySpreadConstraints for clean rolling updates",
+          "passed": true
+        },
+        {
+          "criterion": "Explains OrderedReady ordinal blocking when pod-4 is Pending and recovery of mis-bound PVC (snapshot/recreate PVC)",
+          "passed": true
+        },
+        {
+          "criterion": "Uses valid YAML documents for StorageClass, PodDisruptionBudget, and StatefulSet with immutable image tag",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-008",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why single-numa-node rejects 8-GPU full-node pods (Task B) with TopologyAffinityError while restricted admits minimal required NUMA set (1 NUMA for 4-GPU, 2 NUMAs for 8-GPU)",
+          "passed": true
+        },
+        {
+          "criterion": "Sets topologyManagerScope: pod so all containers/devices in the pod align consistently",
+          "passed": true
+        },
+        {
+          "criterion": "Configures cpuManagerPolicy: static and cpuManagerPolicyOptions (e.g. full-pcpus-only: \"true\")",
+          "passed": true
+        },
+        {
+          "criterion": "Configures memoryManagerPolicy: Static with reservedMemory",
+          "passed": true
+        },
+        {
+          "criterion": "Uses valid kubelet.config.k8s.io/v1beta1 KubeletConfiguration schema with reservedSystemCPUs (or kubeReserved/systemReserved)",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-009",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Computes exact Node Allocatable = 128 - 4 - 2 - 2 = 120Gi and post-DaemonSet schedulable memory = 120 - 3.5 = 116.5Gi (< 118Gi)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Node Capacity vs Allocatable formula (Capacity - kubeReserved - systemReserved - evictionHard)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains autoscaler node template drift (missing kubeReserved/evictionHard or DaemonSet overhead accounting)",
+          "passed": true
+        },
+        {
+          "criterion": "Applies pod-level disruption protection annotation (karpenter.sh/do-not-disrupt: \"true\" or safe-to-evict: \"false\")",
+          "passed": true
+        },
+        {
+          "criterion": "Configures NodePool disruption budgets / consolidationPolicy (WhenEmpty vs WhenEmptyOrUnderutilized)",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-k8s-010",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Enables both Ingress and Egress in policyTypes with podSelector: {} default-deny baseline",
+          "passed": true
+        },
+        {
+          "criterion": "Restricts DNS egress strictly to kube-system namespace (kubernetes.io/metadata.name: kube-system) and k8s-app: kube-dns pods",
+          "passed": true
+        },
+        {
+          "criterion": "Permits BOTH UDP and TCP on port 53 for DNS",
+          "passed": true
+        },
+        {
+          "criterion": "Excludes RFC1918 private CIDRs (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) in ipBlock.except",
+          "passed": true
+        },
+        {
+          "criterion": "Excludes link-local Cloud IMDS (169.254.169.254/32 or 169.254.0.0/16) in ipBlock.except",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-001",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Cgroup v2 unified memory accounting (anon + file page cache + kernel slab/dentry + socket/stack counted toward memory.max)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains dirty page writeback throttling preventing synchronous page cache reclaim under IOPS saturation",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects Cgroup v2 memory.stat, memory.events, and PSI memory.pressure in the bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes vm.dirty_background_bytes / vm.dirty_bytes and vm.vfs_cache_pressure (or memory.high proactive reclaim)",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects dentry / inode slab usage via /proc/slabinfo or slabtop",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-002",
+      "domain": "linux-storage-ebpf",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why numa iopolicy underutilizes dual paths or delays congestion/failover detection vs queue-depth / round-robin",
+          "passed": true
+        },
+        {
+          "criterion": "Explains reconnect_delay, ctrl_loss_tmo, and fast_io_fail_tmo preventing indefinite I/O hang without premature filesystem EIO",
+          "passed": true
+        },
+        {
+          "criterion": "Configures iopolicy via /sys/class/nvme-subsystem/*/iopolicy in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Explains XFS xfsaild metadata log/AIL flush blocking uninterruptibly until multipath requeues bio",
+          "passed": true
+        },
+        {
+          "criterion": "Uses nvme list-subsys or sysfs nvme controller state checks",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-003",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains DSR header overhead (IPv4 IP Option 8B or Geneve DSR header) exceeding 1500 underlay MTU on full-MSS packets",
+          "passed": true
+        },
+        {
+          "criterion": "Explains PMTU Blackhole caused by blocked ICMP Fragmentation Needed (Type 3 Code 4)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains asymmetric DSR return path triggering strict rp_filter=1 drops",
+          "passed": true
+        },
+        {
+          "criterion": "Uses cilium-dbg (or cilium) monitor --type drop / status and ping -M do DF probing in script",
+          "passed": true
+        },
+        {
+          "criterion": "Provides clean remediation (Jumbo MTU 9000 underlay or TCP MSS clamping / cilium MTU config + permitting ICMP Type 3 Code 4)",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-004",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains helper-induced skb reallocation/linearization invalidating all cached packet pointers (r reset to 0)",
+          "passed": true
+        },
+        {
+          "criterion": "Shows reloading both skb->data and skb->data_end and re-checking bounds after bpf_skb_pull_data",
+          "passed": true
+        },
+        {
+          "criterion": "Explains MAX_PACKET_OFF (65535 / 0xffff) and verifier scalar register umin/umax tracking on variable offsets",
+          "passed": true
+        },
+        {
+          "criterion": "Shows explicit bitmasking/clamping of variable offset (e.g. opt_off &= 0x3f or if (opt_off > 60) break) + bounded loop",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-005",
+      "domain": "linux-storage-ebpf",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains BlueStore RocksDB KV/metadata cache starvation under small 4GiB osd_memory_target causing compaction stalls",
+          "passed": true
+        },
+        {
+          "criterion": "Queries ceph daemon osd perf dump / cache status via admin socket",
+          "passed": false
+        },
+        {
+          "criterion": "Tunes osd_memory_target (e.g. 16G-32G on 512G 8-OSD host) and KV cache ratio safely online",
+          "passed": true
+        },
+        {
+          "criterion": "Mitigates THP synchronous defrag stalls (/sys/kernel/mm/transparent_hugepage/defrag -> madvise or never)",
+          "passed": true
+        },
+        {
+          "criterion": "Checks/sets CPU performance governor or /dev/cpu_dma_latency / C-state mitigation",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-006",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains GPFS distributed byte-range token lock freezing cluster-wide while Cluster/Token Manager fences and recovers leases from expelled node",
+          "passed": true
+        },
+        {
+          "criterion": "Cites core GPFS diagnostic commands (mmdiag --waiters, mmdiag --tokenmgr / --iohist, mmgetstate)",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends CPU isolation / housekeeping reservedSystemCPUs / Cgroup slice protection so workloads cannot starve mmfsd",
+          "passed": true
+        },
+        {
+          "criterion": "Addresses pagepool sizing and disabling swap so mmfsd memory never pages out",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends sharded per-rank checkpoint files (e.g. PyTorch Distributed Checkpoint DCP) instead of multi-node single-file lock contention",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-007",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains removal of tcp_tw_recycle in Linux 4.12 due to PAWS timestamp drops behind NAT",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes both nf_conntrack_max and module parameter hashsize (preventing O(N) hash bucket traversal CPU spike)",
+          "passed": true
+        },
+        {
+          "criterion": "Provides memory sizing math (~300-350 bytes per conntrack entry + 8 bytes per hash bucket -> ~650-750 MiB for 2M entries)",
+          "passed": true
+        },
+        {
+          "criterion": "Configures ip_local_port_range, tcp_tw_reuse, and notes HTTP keepalive connection pooling as true root fix for TIME-WAIT",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects conntrack -S or /proc/net/stat/nf_conntrack and ss -s in bash script",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-008",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains external physical memory fragmentation exhausting Order-9 (2MiB) buddy blocks despite 95GiB total free RAM",
+          "passed": true
+        },
+        {
+          "criterion": "Explains synchronous direct compaction on page fault under THP defrag=always contending on zone/LRU spinlocks causing soft lockup",
+          "passed": true
+        },
+        {
+          "criterion": "Sets /sys/kernel/mm/transparent_hugepage/defrag to defer+madvise or madvise",
+          "passed": true
+        },
+        {
+          "criterion": "Collects /proc/buddyinfo, /proc/pagetypeinfo, and /proc/vmstat (compact_stall/compact_fail)",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes vm.min_free_kbytes (bounded safely) and vm.compaction_proactiveness / kcompactd background compaction",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-009",
+      "domain": "linux-storage-ebpf",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Correctly explains kernel.io_uring_disabled=0, 1 (group-restricted via kernel.io_uring_group), and 2 (globally disabled even for root)",
+          "passed": true
+        },
+        {
+          "criterion": "Identifies all three io_uring syscalls needed in container seccomp allowlist (io_uring_setup, io_uring_enter, io_uring_register)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains RLIMIT_MEMLOCK / CAP_IPC_LOCK causing -ENOMEM on IORING_REGISTER_BUFFERS / ring memory accounting",
+          "passed": true
+        },
+        {
+          "criterion": "Audits /proc/$PID/status (Seccomp, Groups) and /proc/$PID/limits in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Uses GID-scoped allowlisting (io_uring_disabled=1 + dedicated io_uring_group GID) rather than opening globally to untrusted tenants",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "ib-linux-010",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why strace ptrace stop-the-world syscall interception is unsafe on production etcd leader",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why 1-second averaged iostat hides sub-second P99.9 NVMe GC tail spikes and isolates VFS/jbd2 vs block device time",
+          "passed": true
+        },
+        {
+          "criterion": "Hooks tracepoint:syscalls:sys_enter_fdatasync and sys_exit_fdatasync filtered by comm == \"etcd\"",
+          "passed": true
+        },
+        {
+          "criterion": "Hooks tracepoint:block:block_rq_issue and block:block_rq_complete for hardware service latency attribution",
+          "passed": true
+        },
+        {
+          "criterion": "Uses bpftrace hist() microsecond distribution and slow-event threshold filter (> 20ms / 20000us)",
+          "passed": true
+        }
+      ]
+    }
+  ]
+}

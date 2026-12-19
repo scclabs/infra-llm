@@ -1,0 +1,20 @@
+{
+  "raw_files": 5,
+  "total_verified": 265,
+  "train_count": 244,
+  "val_count": 21,
+  "rejected_count": 0,
+  "domain_counts": {
+    "ai-infra-rdma-gpu": 60,
+    "linux-storage-ebpf": 60,
+    "kubernetes-scheduling-ops": 60,
+    "infra-dev-go-iac": 60,
+    "general-replay": 25
+  },
+  "archetype_counts": {
+    "single-turn-cot": 140,
+    "multi-turn-agent": 73,
+    "diff-review": 52
+  },
+  "rejection_reasons": {}
+}
