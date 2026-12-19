@@ -1,4 +1,4 @@
-# Declarative ModelSyncJob to fetch Qwen/Qwen4-35B-A3B from HuggingFace (via hf-mirror.com)
+# Declarative ModelSyncJob to fetch Qwen/Qwen4-35B-A3B from ModelScope (high-speed domestic CDN)
 # into ModelHub's `public-vast` all-flash pool and register ClusterModel `qwen4-35b-a3b`.
 apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ModelSyncJob
@@ -15,11 +15,13 @@ spec:
   setDefault: true
   serviceAccountName: modelhub-publisher
   ttlSecondsAfterFinished: 86400
+  options:
+    concurrency: 8
+    dedup: true
   source:
-    provider: HuggingFace
+    provider: ModelScope
     repoID: Qwen/Qwen4-35B-A3B
-    revision: main
-    endpoint: https://hf-mirror.com
+    revision: master
   rwVolumeSource:
     persistentVolumeClaim:
       claimName: modelhub-public-vast-rw

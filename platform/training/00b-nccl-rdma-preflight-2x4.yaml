@@ -39,13 +39,13 @@ spec:
     - name: worker
       replicas: 2
       slots: 4
+      podLabels:
+        workspace.scclabs.dev/instance-type: gpu-5090-4x-rdma
       resources:
-        cpu: "32"
-        memory: 256Gi
+        cpu: "44"
+        memory: 450Gi
         nvidia.com/gpu: "4"
         rdma/hca: "1"
-      podAnnotations:
-        k8s.v1.cni.cncf.io/networks: spiderpool/hca
       script: |
         set -euo pipefail
         echo "=== Role ${ROLE_NAME} Rank ${NODE_RANK}/${NNODES} ($(hostname)) ==="

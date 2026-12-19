@@ -48,13 +48,12 @@ spec:
       replicas: 2
       podLabels:
         workspace.scclabs.dev/instance-type: gpu-5090-8x
+        workspace.scclabs.dev/rdma: "true"
       resources:
         cpu: "88"
         memory: 900Gi
         nvidia.com/gpu: "8"
         rdma/hca: "1"
-      podAnnotations:
-        k8s.v1.cni.cncf.io/networks: spiderpool/hca
       script: |
         set -euo pipefail
         git clone --depth 1 https://github.com/scclabs/infra-llm.git /tmp/infra-llm || true

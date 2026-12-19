@@ -1,0 +1,89 @@
+# Single-node 8×RTX 5090 (256 GiB VRAM + 900 GiB RAM) SFT for Qwen/Qwen4-35B-A3B.
+# Uses ModelHub (`modelhub.scclabs.dev/mounts`) and DataDock (`datadock.scclabs.dev/mounts`)
+# ROX Shadow PVCs, offloads the 20.5B N-gram table to host RAM (`NGRAM_EMBEDDING_CPU_OFFLOAD=1`),
+# and writes LoRA + merged checkpoints to `infra-llm-checkpoints` (`shared-gpfs`).
+apiVersion: training.scclabs.dev/v1alpha1
+kind: TrainTask
+metadata:
+  name: sft-qwen4-35b-a3b-8gpu-v1
+  namespace: infra-llm
+  labels:
+    kueue.x-k8s.io/queue-name: ondemand
+spec:
+  description: "M3 SFT v1 (8x RTX 5090): Qwen4-35B-A3B FSDP2 LoRA on verified Carbon CoT corpus"
+  image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+  podAnnotations:
+    modelhub.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
+    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v1","mountPath":"/datasets/infra-cot-sft"}]'
+  volumes:
+    - name: checkpoints
+      mountPath: /checkpoints
+      persistentVolumeClaim:
+        claimName: infra-llm-checkpoints
+  checkpoint:
+    dir: /checkpoints/sft-qwen4-35b-a3b-v1
+  env:
+    - name: NGRAM_EMBEDDING_CPU_OFFLOAD
+      value: "1"
+    - name: PYTORCH_CUDA_ALLOC_CONF
+      value: "expandable_segments:True"
+    - name: TOKENIZERS_PARALLELISM
+      value: "false"
+    - name: HF_HUB_OFFLINE
+      value: "1"
+    - name: TRANSFORMERS_OFFLINE
+      value: "1"
+  debug:
+    retainOnFailureSeconds: 1800
+  faultTolerance:
+    autoRestart: true
+    maxRestarts: 3
+    maxRuntimeSeconds: 86400
+  roles:
+    - name: worker
+      replicas: 1
+      podLabels:
+        workspace.scclabs.dev/instance-type: gpu-5090-8x
+      resources:
+        cpu: "88"
+        memory: 900Gi
+        nvidia.com/gpu: "8"
+      script: |
+        set -euo pipefail
+        echo "=== Environment & Mounts ==="
+        nvidia-smi -L
+        ls -la /models/qwen4-35b-a3b | head -n 15
+        ls -la /datasets/infra-cot-sft
+        df -h /dev/shm /checkpoints
+        mkdir -p "${CHECKPOINT_DIR}"
+
+        NPROC_PER_NODE=8 \
+        swift sft \
+          --model /models/qwen4-35b-a3b \
+          --model_type qwen4_moe \
+          --train_type lora \
+          --torch_dtype bfloat16 \
+          --dataset /datasets/infra-cot-sft/train.jsonl \
+          --val_dataset /datasets/infra-cot-sft/val.jsonl \
+          --num_train_epochs 3 \
+          --per_device_train_batch_size 1 \
+          --per_device_eval_batch_size 1 \
+          --gradient_accumulation_steps 4 \
+          --learning_rate 1e-4 \
+          --lr_scheduler_type cosine \
+          --warmup_ratio 0.05 \
+          --weight_decay 0.01 \
+          --max_length 8192 \
+          --lora_rank 64 \
+          --lora_alpha 128 \
+          --lora_dropout 0.05 \
+          --target_modules all-linear \
+          --gradient_checkpointing true \
+          --attn_impl sdpa \
+          --fsdp fsdp2 \
+          --eval_steps 20 \
+          --save_steps 20 \
+          --save_total_limit 3 \
+          --logging_steps 1 \
+          --output_dir "${CHECKPOINT_DIR}" \
+          --seed 42
