@@ -1,0 +1,30 @@
+# M2/M3 Serving: vLLM InferenceService for Qwen4-35B-A3B evaluation & internal beta.
+# Runs on 4× RTX 5090 (128 GiB VRAM + 495 GiB host RAM for N-gram table offloading).
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: qwen4-35b-a3b-eval
+  namespace: infra-llm
+spec:
+  displayName: Qwen4-35B-A3B Eval & Internal Beta
+  poolMode: DedicatedTenant
+  queueName: ondemand
+  instanceTypeRef: gpu-5090-4x
+  engine:
+    type: vllm
+    image: cr.dev1.bz1.paratera.com:7443/infra-llm/vllm-qwen4:v0.1.0
+    maxModelLen: 65536
+    gpuMemoryUtilization: "0.90"
+    extraArgs:
+      - --served-model-name=infra-llm-qwen4-35b-a3b
+      - --enable-auto-tool-choice
+      - --tool-call-parser=qwen4
+      - --reasoning-parser=qwen4
+      - --kv-cache-dtype=fp8
+  modelRef:
+    pvcName: infra-llm-checkpoints
+    subPath: exports/qwen4-35b-a3b-v1
+  topology:
+    mode: SingleNode
+    replicas: 1
+    tensorParallelSize: 4

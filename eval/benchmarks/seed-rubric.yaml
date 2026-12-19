@@ -1,0 +1,54 @@
+# InfraBench v1 — Benchmark Blueprint (Target: 400 Tasks)
+version: "v1-draft"
+target_ceiling_model: "gemini-4-carbon"
+primary_candidate_base: "Qwen/Qwen4-35B-A3B"
+dense_reference_base: "Qwen/Qwen3.8-27B"
+
+suites:
+  - name: ai-infra-rdma-gpu
+    weight: 0.30
+    target_tasks: 120
+    categories:
+      - nccl-hang-and-rocev2-pfc-debugging
+      - gpu-xid-ecc-and-pcie-numa-topology
+      - fsdp2-megatron-vllm-sglang-perf-tuning
+      - gpu-gang-scheduling-kueue-volcano-dra
+    scoring:
+      executable_ratio: 0.45
+      checklist_rubric_ratio: 0.55
+
+  - name: linux-storage-ebpf
+    weight: 0.25
+    target_tasks: 100
+    categories:
+      - kernel-oom-softlockup-hung-task-rca
+      - ceph-gpfs-nvmeof-csi-storage-faults
+      - cilium-bgp-evpn-packet-drop-analysis
+      - ebpf-bpftrace-diagnostics
+    scoring:
+      executable_ratio: 0.55
+      checklist_rubric_ratio: 0.45
+
+  - name: kubernetes-ops-scheduling
+    weight: 0.25
+    target_tasks: 100
+    categories:
+      - etcd-apiserver-kubelet-incidents
+      - admission-webhook-rbac-security-hardening
+      - gateway-api-llm-d-inference-routing
+      - multi-tenant-quota-and-isolation
+    scoring:
+      executable_ratio: 0.65
+      checklist_rubric_ratio: 0.35
+
+  - name: infra-dev-go-iac
+    weight: 0.20
+    target_tasks: 80
+    categories:
+      - k8s-operator-controller-runtime-go
+      - bugfix-from-failing-go-test-race
+      - helm-chart-and-crd-schema-design
+      - terraform-ansible-idempotent-modules
+    scoring:
+      executable_ratio: 0.90
+      checklist_rubric_ratio: 0.10

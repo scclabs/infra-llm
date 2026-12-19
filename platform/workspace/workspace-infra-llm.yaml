@@ -1,0 +1,56 @@
+# Tenant Workspace for scclabs/infra-llm on bz1-dev1.
+# Provisions namespace `infra-llm`, Harbor project & robot pull secrets,
+# Cilium isolation, Kueue queues (ondemand), and 16-GPU RTX 5090 RDMA quota.
+apiVersion: workspace.scclabs.dev/v1alpha1
+kind: Workspace
+metadata:
+  name: infra-llm
+spec:
+  displayName: Infra LLM Training Lab
+  deletionPolicy: Retain
+  deletionProtection: true
+  namespaceMetadata:
+    labels:
+      team: infra-llm
+      modelhub.scclabs.dev/enabled: "true"
+      datadock.scclabs.dev/enabled: "true"
+  compute:
+    defaultJobTTLSecondsAfterFinished: 86400
+    defaultQueue: ondemand
+    instanceTypePolicy: Optional
+    ondemand:
+      enabled: true
+    reserved:
+      quotas:
+        - gpuModel: "5090"
+          gpus: 16
+          rdma: true
+  network:
+    egressMode: AllowAll
+    isolateCrossWorkspace: true
+  quota:
+    limitRange:
+      defaultRequestCPU: "500m"
+      defaultRequestMemory: 1Gi
+    maxPods: 128
+    maxStorage: 10Ti
+  registry:
+    autoScan: true
+    deletionPolicy: Retain
+    enabled: true
+  suspend: false
+  suspendPolicy: Hold
+---
+# Shared RWX checkpoint & artifact storage backed by IBM Spectrum Scale (GPFS).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: infra-llm-checkpoints
+  namespace: infra-llm
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: shared-gpfs
+  resources:
+    requests:
+      storage: 2Ti

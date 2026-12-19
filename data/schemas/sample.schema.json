@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/scclabs/infra-llm/data/schemas/sample.schema.json",
+  "title": "InfraLLMTrainingSample",
+  "description": "Canonical JSONL record schema for SFT CoT and multi-turn Agentic troubleshooting samples.",
+  "type": "object",
+  "required": ["id", "domain", "archetype", "difficulty", "messages", "provenance", "verification"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 4
+    },
+    "domain": {
+      "type": "string",
+      "enum": [
+        "ai-infra-rdma-gpu",
+        "linux-storage-ebpf",
+        "kubernetes-scheduling-ops",
+        "infra-dev-go-iac",
+        "general-replay"
+      ]
+    },
+    "archetype": {
+      "type": "string",
+      "enum": ["single-turn-cot", "multi-turn-agent", "diff-review"]
+    },
+    "difficulty": {
+      "type": "string",
+      "enum": ["L1-standard", "L2-production", "L3-hard-incident"]
+    },
+    "messages": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["role", "content"],
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": ["system", "user", "assistant", "tool"]
+          },
+          "reasoning_content": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "tool_calls": {
+            "type": "array",
+            "items": { "type": "object" }
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["source_type", "seed_uri", "license"],
+      "properties": {
+        "source_type": {
+          "type": "string",
+          "enum": ["grounded-synthesis", "real-incident-anonymized", "open-source-pr", "general-replay"]
+        },
+        "seed_uri": { "type": "string" },
+        "generator": { "type": "string" },
+        "license": { "type": "string" }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["passed", "verifiers"],
+      "properties": {
+        "passed": { "type": "boolean" },
+        "verifiers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "sandbox_notes": { "type": "string" }
+      }
+    }
+  }
+}

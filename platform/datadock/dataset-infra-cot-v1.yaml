@@ -1,0 +1,20 @@
+# Reference ClusterDataset template for verified Infrastructure CoT & Agentic SFT v1.
+# Published atomically via `datadock-publish` after deterministic verifier filtering.
+# `defaultVersion` is omitted while `v1` is `Preparing` (DataDock CEL rule).
+apiVersion: datadock.scclabs.dev/v1alpha1
+kind: ClusterDataset
+metadata:
+  name: infra-cot-sft
+spec:
+  displayName: Infra-LLM Verified CoT & Agentic Troubleshooting Corpus
+  category: LLM-SFT
+  tags:
+    - infra
+    - linux
+    - kubernetes
+    - ai-infra
+    - cot
+  poolRef: public-gpfs
+  versions:
+    - version: v1
+      state: Preparing

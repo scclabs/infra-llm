@@ -1,0 +1,79 @@
+# M4 Stage 2: Multi-role Ray/verl RLVR (GRPO) Actor training on 16× RTX 5090,
+# coupled with the 8× RTX 5090 vLLM InferenceService (`poolMode: RLRollout`) via
+# `infersvc` RolloutChannel (`platform/infersvc/02-rl-rollout-qwen4.yaml`).
+apiVersion: training.scclabs.dev/v1alpha1
+kind: TrainTask
+metadata:
+  name: rlvr-grpo-qwen4-v1
+  namespace: infra-llm
+  labels:
+    kueue.x-k8s.io/queue-name: ondemand
+spec:
+  description: "M4 RLVR GRPO: 16-GPU Actor TrainTask paired with 8-GPU infersvc RLRollout"
+  image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+  leaderRole: head
+  successPolicy:
+    operator: All
+    targetRoles:
+      - head
+  podAnnotations:
+    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v1","mountPath":"/datasets/infra-rlvr"}]'
+  volumes:
+    - name: checkpoints
+      mountPath: /checkpoints
+      persistentVolumeClaim:
+        claimName: infra-llm-checkpoints
+  checkpoint:
+    dir: /checkpoints/rlvr-grpo-qwen4-v1
+  env:
+    - name: NGRAM_EMBEDDING_CPU_OFFLOAD
+      value: "1"
+    - name: VLLM_BATCH_INVARIANT
+      value: "1"
+    - name: NCCL_IB_DISABLE
+      value: "0"
+    - name: NCCL_NET_GDR_LEVEL
+      value: "0"
+  roles:
+    - name: head
+      replicas: 1
+      resources:
+        cpu: "8"
+        memory: 32Gi
+      ports:
+        - name: ray-dashboard
+          containerPort: 8265
+          expose: true
+        - name: ray-gcs
+          containerPort: 6379
+          expose: true
+      script: |
+        set -euo pipefail
+        ray start --head --port=6379 --dashboard-host=0.0.0.0 --dashboard-port=8265
+        git clone --depth 1 https://github.com/scclabs/infra-llm.git /tmp/infra-llm || true
+        echo "Launching verl GRPO trainer from /tmp/infra-llm/recipes/rlvr/grpo_qwen4_35b_a3b.yaml"
+        python3 -m verl.trainer.main_ppo \
+          --config-path=/tmp/infra-llm/recipes/rlvr \
+          --config-name=grpo_qwen4_35b_a3b
+    - name: actor
+      replicas: 2
+      rdma: true
+      spreadPolicy: Preferred
+      podLabels:
+        workspace.scclabs.dev/instance-type: gpu-5090-8x
+      resources:
+        cpu: "88"
+        memory: 900Gi
+        nvidia.com/gpu: "8"
+        rdma/hca: "1"
+      podAnnotations:
+        k8s.v1.cni.cncf.io/networks: spiderpool/hca
+      script: |
+        set -euo pipefail
+        ray start --address="${LEADER_ADDR}:6379" --num-gpus=8 --block
+  debug:
+    retainOnFailureSeconds: 1800
+  faultTolerance:
+    autoRestart: true
+    maxRestarts: 5
+    maxRuntimeSeconds: 345600

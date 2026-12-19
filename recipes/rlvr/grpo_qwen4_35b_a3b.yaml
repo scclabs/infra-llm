@@ -1,0 +1,61 @@
+# verl GRPO (RLVR) recipe for Qwen/Qwen4-35B-A3B on bz1-dev1
+# Hardware split:
+#   - 16× RTX 5090 (2 nodes) -> Actor policy updates (FSDP2 + optimizer CPU offload)
+#   - 8× RTX 5090 (1 node)   -> vLLM RLRollout (2 replicas × TP=4, Sleep L2 via RolloutChannel)
+
+algorithm:
+  adv_estimator: grpo
+  kl_ctrl:
+    type: fixed
+    kl_coef: 0.001
+  use_kl_in_reward: false
+
+data:
+  train_files: /datasets/infra-rlvr/rlvr_train.parquet
+  val_files: /datasets/infra-rlvr/rlvr_val.parquet
+  train_batch_size: 64
+  max_prompt_length: 8192
+  max_response_length: 8192
+  filter_overlong_prompts: true
+
+actor_rollout_ref:
+  model:
+    path: /checkpoints/sft-qwen4-35b-a3b-v1/merged
+    enable_gradient_checkpointing: true
+    use_remove_padding: true
+  actor:
+    strategy: fsdp2
+    ppo_mini_batch_size: 32
+    ppo_micro_batch_size_per_gpu: 1
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.28 # DAPO-style higher upper clip for reasoning exploration
+    optim:
+      lr: 1.0e-6
+      lr_warmup_steps_ratio: 0.05
+    fsdp_config:
+      param_offload: false
+      optimizer_offload: true
+  rollout:
+    name: vllm
+    tensor_model_parallel_size: 4
+    gpu_memory_utilization: 0.85
+    n: 8 # 8 rollouts per prompt for GRPO group advantage estimation
+    temperature: 1.0
+    top_p: 0.95
+    enable_chunked_prefill: true
+  ref:
+    fsdp_config:
+      param_offload: true
+
+reward_model:
+  enable: false # Pure deterministic RLVR verifiers (Go build/test, kubectl dry-run, Chaos RCA)
+
+trainer:
+  project_name: infra-llm-rlvr
+  experiment_name: qwen4-35b-a3b-grpo-v1
+  n_gpus_per_node: 8
+  nnodes: 2
+  total_epochs: 2
+  save_freq: 50
+  test_freq: 25
+  default_local_dir: /checkpoints/rlvr-grpo-qwen4-v1

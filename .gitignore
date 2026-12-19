@@ -1,0 +1,35 @@
+# Python / ML artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Model weights, datasets & large binaries (store in ModelHub / DataDock / shared-gpfs)
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.gguf
+*.parquet
+*.arrow
+*.jsonl.zst
+checkpoints/
+outputs/
+wandb/
+logs/
+*.log
+
+# Local secrets & env
+.env
+.env.local
+kubeconfig*
+*.pem
+*.key
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp

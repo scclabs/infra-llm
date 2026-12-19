@@ -1,0 +1,19 @@
+# Build the Qwen4-35B-A3B training image in-cluster via scclabs/imgbuild.
+# Pushes to Harbor (`cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0`)
+# using workspace token-exchange credentials (no :latest tag per workspace policy).
+apiVersion: imgbuild.scclabs.dev/v1alpha1
+kind: ImageBuild
+metadata:
+  name: train-qwen4-v0-1-0
+  namespace: infra-llm
+spec:
+  source:
+    git:
+      url: https://github.com/scclabs/infra-llm.git
+      revision: main
+      contextPath: platform/imgbuild
+      dockerfilePath: Dockerfile.train
+  destination:
+    repository: infra-llm/train-qwen4
+    tags:
+      - v0.1.0

@@ -1,0 +1,14 @@
+# Expose the logical model name `infra-llm/qwen4-35b-a3b` through the shared
+# Gateway API (`gateway-system/shared`) with canary-ready weighted routing.
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: ModelRoute
+metadata:
+  name: infra-llm-route
+  namespace: infra-llm
+spec:
+  modelName: infra-llm/qwen4-35b-a3b
+  visibility: Public
+  backends:
+    - serviceRef:
+        name: qwen4-35b-a3b-eval
+      weight: 100

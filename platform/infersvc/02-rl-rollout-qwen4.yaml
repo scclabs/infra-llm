@@ -1,0 +1,52 @@
+# M4 Online RL Rollout Pool (8× RTX 5090 -> 2 replicas × TP=4) + RolloutChannel
+# synchronizing weights from the 16-GPU `rlvr-grpo-qwen4-v1` TrainTask.
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: qwen4-35b-a3b-rl-rollout
+  namespace: infra-llm
+spec:
+  displayName: Qwen4-35B-A3B GRPO Rollout Pool (8x 5090)
+  poolMode: RLRollout
+  queueName: ondemand
+  instanceTypeRef: gpu-5090-4x
+  engine:
+    type: vllm
+    image: cr.dev1.bz1.paratera.com:7443/infra-llm/vllm-qwen4:v0.1.0
+    maxModelLen: 32768
+    gpuMemoryUtilization: "0.85"
+    env:
+      - name: VLLM_BATCH_INVARIANT
+        value: "1"
+    extraArgs:
+      - --enable-sleep-mode
+      - --served-model-name=qwen4-35b-a3b-rl-rollout
+  modelRef:
+    pvcName: infra-llm-checkpoints
+    subPath: sft-qwen4-35b-a3b-v1
+  topology:
+    mode: SingleNode
+    replicas: 2
+    tensorParallelSize: 4
+---
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: RolloutChannel
+metadata:
+  name: rlvr-grpo-qwen4-channel
+  namespace: infra-llm
+spec:
+  trainTaskRef:
+    name: rlvr-grpo-qwen4-v1
+  rolloutServiceRef:
+    name: qwen4-35b-a3b-rl-rollout
+  checkpointPath: /checkpoints/rlvr-grpo-qwen4-v1/latest
+  transport:
+    protocol: nccl-rdma
+    sleepLevel: 2
+    drainTimeoutSeconds: 30
+    abortInFlightOnTimeout: true
+    rendezvous:
+      masterAddr: rlvr-grpo-qwen4-v1-head-0.infra-llm.svc
+      masterPort: 29500
+      worldSize: 8
+      groupName: infra-llm-grpo-sync

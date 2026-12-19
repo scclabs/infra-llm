@@ -1,0 +1,46 @@
+# ms-swift SFT recipe for Qwen/Qwen4-35B-A3B on 2 nodes × 8×RTX 5090 (16 GPUs, 2×25GbE RoCEv2)
+# Requires env: NGRAM_EMBEDDING_CPU_OFFLOAD=1 (offloads ~20.5B N-gram table to 1 TiB/node host RAM)
+
+model_type: qwen4_moe
+train_type: lora
+torch_dtype: bfloat16
+
+# LoRA configuration (high rank on all-linear to adapt reasoning + Infra Dev without MoE collapse)
+lora_rank: 64
+lora_alpha: 128
+lora_dropout: 0.05
+target_modules:
+  - all-linear
+
+# Sequence length & memory optimization (16K initial; bump to 32K once M1 memory profile confirms headroom)
+max_length: 16384
+packing: true
+gradient_checkpointing: true
+use_liger_kernel: true
+attn_impl: flash_attn
+
+# Distributed strategy: FSDP2 Hybrid Sharding avoids cross-node EP All-to-All over 2x25GbE
+fsdp: fsdp2
+per_device_train_batch_size: 1
+# Global batch = 16 GPUs × 1 × 8 = 128 packed 16K sequences (~2M tokens/step)
+# Keeps cross-node gradient All-Reduce overhead <15% on 2×25GbE RoCEv2
+gradient_accumulation_steps: 8
+
+# Optimization schedule
+num_train_epochs: 3
+learning_rate: 1.0e-4
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+weight_decay: 0.01
+max_grad_norm: 1.0
+bf16: true
+
+# Checkpointing & logging
+save_strategy: steps
+save_steps: 200
+save_total_limit: 5
+eval_strategy: steps
+eval_steps: 200
+logging_steps: 5
+dataloader_num_workers: 4
+seed: 42
