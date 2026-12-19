@@ -13,7 +13,7 @@ spec:
     - qwen4
     - moe
     - infra-llm-base
-  poolRef: public-gpfs
+  poolRef: public-vast
   artifactType: FullWeight
   versions:
     - version: v1

@@ -1,8 +1,5 @@
-# Declarative ModelSyncJob to fetch Qwen/Qwen4-35B-A3B from HuggingFace
-# into ModelHub's shared storage pool and register ClusterModel `qwen4-35b-a3b`.
-#
-# Prerequisite (M1): Provision ClusterModelPool `public-gpfs` and RW PVC
-# `modelhub-public-gpfs-rw` in `modelhub-system` (tracked in PLAT-004).
+# Declarative ModelSyncJob to fetch Qwen/Qwen4-35B-A3B from HuggingFace (via hf-mirror.com)
+# into ModelHub's `public-vast` all-flash pool and register ClusterModel `qwen4-35b-a3b`.
 apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ModelSyncJob
 metadata:
@@ -13,16 +10,16 @@ spec:
   displayName: Qwen4-35B-A3B (MoE, BF16, Apache-2.0)
   category: VLM
   artifactType: FullWeight
-  poolRef: public-gpfs
+  poolRef: public-vast
   version: v1
   setDefault: true
+  serviceAccountName: modelhub-publisher
   ttlSecondsAfterFinished: 86400
   source:
     provider: HuggingFace
     repoID: Qwen/Qwen4-35B-A3B
     revision: main
-    secretRef:
-      name: hf-token
+    endpoint: https://hf-mirror.com
   rwVolumeSource:
     persistentVolumeClaim:
-      claimName: modelhub-public-gpfs-rw
+      claimName: modelhub-public-vast-rw

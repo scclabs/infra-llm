@@ -1,10 +1,15 @@
-# Base training & RL image for Qwen4-35B-A3B on RTX 5090 (Blackwell sm_120, CUDA 12.8+/13.0).
-# Built in-cluster via scclabs/imgbuild and pushed to cr.dev1.bz1.paratera.com:7443.
-ARG BASE_IMAGE=nvcr.io/nvidia/pytorch:25.06-py3
+# Unified training + RL + vLLM image for Qwen/Qwen4-35B-A3B on RTX 5090 (Blackwell sm_120).
+# Builds on top of official Day-0 `vllm/vllm-openai:qwen4` (which already ships Blackwell
+# PyTorch, FlashInfer, Qwen4 Gated DeltaNet / QSA kernels, and vLLM) and adds ms-swift,
+# transformers>=5.26.0, peft, liger-kernel, verl, and RDMA/InfiniBand diagnostics.
+ARG BASE_IMAGE=vllm/vllm-openai:qwen4
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    PIP_TRUSTED_HOST=pypi.tuna.tsinghua.edu.cn \
     PYTHONUNBUFFERED=1 \
     TORCH_CUDA_ARCH_LIST="12.0"
 
@@ -22,19 +27,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     jq \
     && rm -rf /var/lib/apt/lists/*
 
-# Pin Qwen4-capable transformers, ms-swift (qwen4_moe + NGRAM_EMBEDDING_CPU_OFFLOAD),
-# peft, liger-kernel, and verl RL dependencies.
-RUN pip install --upgrade pip && \
-    pip install \
-      "transformers>=5.0.0" \
+# Install Qwen4 fine-tuning & RLVR stack using prebuilt wheels where available.
+RUN pip install --prefer-binary --upgrade \
+      "transformers>=5.26.0" \
       "accelerate>=1.5.0" \
-      "peft>=0.15.0" \
-      "deepspeed>=0.16.0" \
-      "liger-kernel>=0.5.0" \
-      "ms-swift>=3.5.0" \
-      "verl>=0.4.0" \
+      "peft>=0.20.0" \
+      "liger-kernel>=0.8.0" \
+      "ms-swift>=4.6.2" \
+      "tiktoken>=0.14.0" \
+      "qwen-vl-utils>=0.0.14" \
       "datasets>=3.4.0" \
-      "wandb>=0.19.0" \
-      "pyyaml>=6.0.2"
+      "pyyaml>=6.0.2" \
+      "verl>=0.9.0"
 
+# Override vllm's default ENTRYPOINT so TrainTask scripts execute cleanly under sh/bash.
+ENTRYPOINT []
 WORKDIR /workspace

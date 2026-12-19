@@ -1,4 +1,4 @@
-# Build the Qwen4-35B-A3B training image in-cluster via scclabs/imgbuild.
+# Build the unified Qwen4-35B-A3B training & RL image in-cluster via scclabs/imgbuild.
 # Pushes to Harbor (`cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0`)
 # using workspace token-exchange credentials (no :latest tag per workspace policy).
 apiVersion: imgbuild.scclabs.dev/v1alpha1
@@ -17,3 +17,12 @@ spec:
     repository: infra-llm/train-qwen4
     tags:
       - v0.1.0
+  resources:
+    requests:
+      cpu: "4"
+      memory: 8Gi
+    limits:
+      cpu: "16"
+      memory: 32Gi
+  storageLimit: 80Gi
+  timeout: 2h

@@ -14,7 +14,7 @@ spec:
     - kubernetes
     - ai-infra
     - cot
-  poolRef: public-gpfs
+  poolRef: public-vast
   versions:
     - version: v1
       state: Preparing
