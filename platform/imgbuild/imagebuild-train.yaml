@@ -1,6 +1,7 @@
 # Build the unified Qwen4-35B-A3B training & RL image in-cluster via scclabs/imgbuild.
-# Pushes to Harbor (`cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0`)
-# using workspace token-exchange credentials (no :latest tag per workspace policy).
+# Uses inline Dockerfile (avoids GitHub clone latency inside China cluster) and builds
+# on top of `vllm/vllm-openai:qwen4` (or Harbor-cached `infra-llm/vllm-qwen4:v0.1.0`).
+# Pushes to `cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0`.
 apiVersion: imgbuild.scclabs.dev/v1alpha1
 kind: ImageBuild
 metadata:
@@ -8,13 +9,47 @@ metadata:
   namespace: infra-llm
 spec:
   source:
-    git:
-      url: https://github.com/scclabs/infra-llm.git
-      revision: main
-      contextPath: platform/imgbuild
-      dockerfilePath: Dockerfile.train
+    dockerfile: |
+      FROM vllm/vllm-openai:qwen4
+
+      ENV DEBIAN_FRONTEND=noninteractive \
+          PIP_NO_CACHE_DIR=1 \
+          PIP_DISABLE_PIP_VERSION_CHECK=1 \
+          PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+          PIP_TRUSTED_HOST=pypi.tuna.tsinghua.edu.cn \
+          PYTHONUNBUFFERED=1 \
+          TORCH_CUDA_ARCH_LIST="12.0"
+
+      RUN apt-get update && apt-get install -y --no-install-recommends \
+          git \
+          curl \
+          iproute2 \
+          ethtool \
+          ibverbs-utils \
+          infiniband-diags \
+          rdma-core \
+          perftest \
+          pciutils \
+          numactl \
+          jq \
+          && rm -rf /var/lib/apt/lists/*
+
+      RUN pip install --prefer-binary --upgrade \
+            "transformers>=5.26.0" \
+            "accelerate>=1.5.0" \
+            "peft>=0.20.0" \
+            "liger-kernel>=0.8.0" \
+            "ms-swift>=4.6.2" \
+            "tiktoken>=0.14.0" \
+            "qwen-vl-utils>=0.0.14" \
+            "datasets>=3.4.0" \
+            "pyyaml>=6.0.2" \
+            "verl>=0.9.0"
+
+      ENTRYPOINT []
+      WORKDIR /workspace
   destination:
-    repository: infra-llm/train-qwen4
+    repository: train-qwen4
     tags:
       - v0.1.0
   resources:

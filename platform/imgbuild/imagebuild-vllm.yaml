@@ -1,5 +1,7 @@
 # Direct OCI import of official Day-0 vLLM Qwen4 serving image into Harbor
 # (`cr.dev1.bz1.paratera.com:7443/infra-llm/vllm-qwen4:v0.1.0`) via scclabs/imgbuild.
+# Note: Workspace auto-prefixes Harbor project `infra-llm/`, so destination.repository
+# is the project-relative repo name (`vllm-qwen4`).
 apiVersion: imgbuild.scclabs.dev/v1alpha1
 kind: ImageBuild
 metadata:
@@ -11,7 +13,7 @@ spec:
     image:
       ref: docker.io/vllm/vllm-openai:qwen4
   destination:
-    repository: infra-llm/vllm-qwen4
+    repository: vllm-qwen4
     tags:
       - v0.1.0
   storageLimit: 40Gi
