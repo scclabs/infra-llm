@@ -179,6 +179,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--max-tokens", type=int, default=4096)
+    ap.add_argument("--timeout", type=int, default=360)
     args = ap.parse_args()
 
     tasks = [json.loads(line) for line in open(args.bench, encoding="utf-8") if line.strip()]
@@ -187,7 +188,12 @@ def main() -> int:
     def _run_one(task: dict) -> dict:
         try:
             reasoning, content, dt = call_openai_chat(
-                args.base_url, args.api_key, args.model, task["prompt"], max_tokens=args.max_tokens
+                args.base_url,
+                args.api_key,
+                args.model,
+                task["prompt"],
+                max_tokens=args.max_tokens,
+                timeout=args.timeout,
             )
             sc = score_response(task, reasoning, content)
             sc["latency_s"] = round(dt, 2)

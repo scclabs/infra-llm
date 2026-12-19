@@ -1,0 +1,117 @@
+# M4 Stage 2 (Single-node 8×RTX 5090): Native ms-swift GRPO (RLVR) post-training
+# initialized from the M3 SFT v1 merged checkpoint (`/checkpoints/sft-qwen4-35b-a3b-v1/merged`).
+# Uses DataDock `infra-cot-sft:v2` (`rlvr_grpo_swift.jsonl`, 60 verifiable tasks) and the
+# deterministic executable ORM plugin (`infra_verifiable`: gofmt, yaml.safe_load_all, bash -n,
+# technical checklist assertions, anti-pattern penalties).
+apiVersion: training.scclabs.dev/v1alpha1
+kind: TrainTask
+metadata:
+  name: rlvr-grpo-qwen4-8gpu-v1
+  namespace: infra-llm
+  labels:
+    kueue.x-k8s.io/queue-name: ondemand
+spec:
+  description: "M4 RLVR GRPO (8x RTX 5090): ms-swift native GRPO with deterministic executable infra verifier"
+  image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+  podAnnotations:
+    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v2","mountPath":"/datasets/infra-cot-sft"}]'
+  volumes:
+    - name: checkpoints
+      mountPath: /checkpoints
+      persistentVolumeClaim:
+        claimName: infra-llm-checkpoints
+    - name: reward-plugin
+      mountPath: /opt/infra-rlvr
+      configMap:
+        name: infra-rlvr-reward-plugin
+  checkpoint:
+    dir: /checkpoints/rlvr-grpo-qwen4-v1
+  env:
+    - name: NGRAM_EMBEDDING_CPU_OFFLOAD
+      value: "1"
+    - name: PYTORCH_CUDA_ALLOC_CONF
+      value: "expandable_segments:True"
+    - name: TOKENIZERS_PARALLELISM
+      value: "false"
+    - name: HF_HUB_OFFLINE
+      value: "1"
+    - name: TRANSFORMERS_OFFLINE
+      value: "1"
+  debug:
+    retainOnFailureSeconds: 1800
+  faultTolerance:
+    autoRestart: true
+    maxRestarts: 3
+    maxRuntimeSeconds: 86400
+  roles:
+    - name: worker
+      replicas: 1
+      podLabels:
+        workspace.scclabs.dev/instance-type: gpu-5090-8x
+      resources:
+        cpu: "88"
+        memory: 900Gi
+        nvidia.com/gpu: "8"
+      script: |
+        set -euo pipefail
+        export PATH="/checkpoints/bin:${PATH}"
+        which gofmt bash python3 swift
+        nvidia-smi -L
+        ls -la /checkpoints/sft-qwen4-35b-a3b-v1/merged | head -n 15
+        ls -la /datasets/infra-cot-sft /opt/infra-rlvr
+        mkdir -p "${CHECKPOINT_DIR}"
+
+        NPROC_PER_NODE=8 \
+        swift rlhf \
+          --rlhf_type grpo \
+          --model /checkpoints/sft-qwen4-35b-a3b-v1/merged \
+          --model_type qwen4_moe \
+          --tuner_type lora \
+          --torch_dtype bfloat16 \
+          --experts_impl grouped_mm \
+          --freeze_vit true \
+          --freeze_aligner true \
+          --dataset /datasets/infra-cot-sft/rlvr_grpo_swift.jsonl \
+          --external_plugins /opt/infra-rlvr/infra_reward.py \
+          --reward_funcs infra_verifiable \
+          --log_completions true \
+          --num_generations 4 \
+          --max_completion_length 2048 \
+          --max_length 6144 \
+          --per_device_train_batch_size 1 \
+          --gradient_accumulation_steps 2 \
+          --num_train_epochs 2 \
+          --learning_rate 5e-6 \
+          --beta 0.04 \
+          --temperature 0.9 \
+          --top_p 0.95 \
+          --lora_rank 32 \
+          --lora_alpha 64 \
+          --target_modules all-linear \
+          --gradient_checkpointing true \
+          --attn_impl sdpa \
+          --fsdp fsdp2 \
+          --save_steps 15 \
+          --save_total_limit 3 \
+          --logging_steps 1 \
+          --output_dir "${CHECKPOINT_DIR}" \
+          --seed 42
+
+        echo "=== Exporting & Merging Final RLVR LoRA Checkpoint ==="
+        LAST_CKPT=$(python3 - <<'PY'
+        import glob, os
+        ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "v*-*", "checkpoint-*")), key=os.path.getmtime)
+        if not ckpts:
+            ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "checkpoint-*")), key=os.path.getmtime)
+        print(ckpts[-1])
+        PY
+        )
+        echo "Merging RLVR adapter: ${LAST_CKPT} -> ${CHECKPOINT_DIR}/merged"
+        rm -rf "${CHECKPOINT_DIR}/merged"
+        swift export \
+          --model /checkpoints/sft-qwen4-35b-a3b-v1/merged \
+          --model_type qwen4_moe \
+          --adapters "${LAST_CKPT}" \
+          --merge_lora true \
+          --output_dir "${CHECKPOINT_DIR}/merged"
+        ls -lh "${CHECKPOINT_DIR}/merged" | head -n 20

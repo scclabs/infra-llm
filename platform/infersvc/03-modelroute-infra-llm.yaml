@@ -1,5 +1,6 @@
 # Expose the logical model name `infra-llm/qwen4-35b-a3b` through the shared
-# Gateway API (`gateway-system/shared`) with canary-ready weighted routing.
+# Gateway API (`gateway-system/shared`, sectionName `https`) with Workspace-compliant
+# tenant hostname (`qwen4.infra-llm.dev1.bz1.paratera.com`).
 apiVersion: infer.scclabs.dev/v1alpha1
 kind: ModelRoute
 metadata:
@@ -8,6 +9,11 @@ metadata:
 spec:
   modelName: infra-llm/qwen4-35b-a3b
   visibility: Public
+  gatewayRef:
+    namespace: gateway-system
+    name: shared
+  hostnames:
+    - qwen4.infra-llm.dev1.bz1.paratera.com
   backends:
     - serviceRef:
         name: qwen4-35b-a3b-eval

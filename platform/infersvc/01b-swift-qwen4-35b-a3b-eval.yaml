@@ -1,0 +1,69 @@
+# M2 Base / M3 SFT / M4 RLVR Eval Serving via scclabs/infersvc v0.6.0 (`engine.type: custom`)
+# Dogfoods the PLAT-003 ModelHub v0.3 ClusterModel Shadow PVC adapter (`modelRef.name` + `version`)
+# with `ms-swift 4.6.2` (`swift deploy --infer_backend transformers`, `transformers==5.26.0`,
+# `experts_impl=grouped_mm`, `NGRAM_EMBEDDING_CPU_OFFLOAD=1`) on 4× RTX 5090 (128 GiB VRAM + 495 GiB RAM).
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: qwen4-35b-a3b-eval
+  namespace: infra-llm
+spec:
+  displayName: Qwen4-35B-A3B Base/SFT/RLVR Eval (ModelHub v0.3 + ms-swift 4.6.2)
+  poolMode: DedicatedTenant
+  queueName: ondemand
+  instanceTypeRef: gpu-5090-4x
+  engine:
+    type: custom
+    image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+    servingPort: 8000
+    command:
+      - swift
+      - deploy
+    args:
+      - --model=/models
+      - --model_type=qwen4_moe
+      - --infer_backend=transformers
+      - --torch_dtype=bfloat16
+      - --experts_impl=grouped_mm
+      - --attn_impl=sdpa
+      - --host=0.0.0.0
+      - --port=8000
+      - --served_model_name=infra-llm-qwen4-35b-a3b
+    env:
+      - name: NGRAM_EMBEDDING_CPU_OFFLOAD
+        value: "1"
+      - name: HF_HUB_OFFLINE
+        value: "1"
+      - name: TRANSFORMERS_OFFLINE
+        value: "1"
+      - name: TOKENIZERS_PARALLELISM
+        value: "false"
+    probes:
+      startup:
+        enabled: true
+        path: /v1/models
+        initialDelaySeconds: 30
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 60
+      readiness:
+        enabled: true
+        path: /v1/models
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 6
+      liveness:
+        enabled: true
+        path: /v1/models
+        initialDelaySeconds: 30
+        periodSeconds: 30
+        timeoutSeconds: 10
+        failureThreshold: 6
+  modelRef:
+    name: qwen4-35b-a3b
+    version: v1
+  topology:
+    mode: SingleNode
+    replicas: 1
+    tensorParallelSize: 4

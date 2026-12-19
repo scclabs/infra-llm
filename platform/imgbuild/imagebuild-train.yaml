@@ -16,26 +16,32 @@ spec:
       ENV DEBIAN_FRONTEND=noninteractive \
           PIP_NO_CACHE_DIR=1 \
           PIP_DISABLE_PIP_VERSION_CHECK=1 \
-          PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
-          PIP_TRUSTED_HOST=pypi.tuna.tsinghua.edu.cn \
-          UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+          PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple \
+          PIP_TRUSTED_HOST=mirrors.aliyun.com \
+          UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple \
+          UV_HTTP_TIMEOUT=300 \
+          UV_CONCURRENT_DOWNLOADS=4 \
           PYTHONUNBUFFERED=1
 
-      # Note: Omit verl from the transformers>=5.26 environment (verl<=0.10 pins transformers<5.19).
-      # Use ms-swift's native FSDP2 SFT + native GRPO (`swift rlhf --rlhf_type grpo`) for qwen4_moe.
-      # Keep base image's CUDA 13.0 torch intact via --no-deps / constraints or uv resolution.
-      RUN uv pip install --system --no-cache --upgrade \
-            "transformers>=5.26.0" \
-            "accelerate>=1.5.0" \
-            "peft>=0.20.0" \
-            "liger-kernel>=0.8.0" \
-            "ms-swift>=4.6.2" \
+      # Preserve base image CUDA 13.0 PyTorch/Triton (omit --upgrade so uv keeps installed
+      # torch==2.13.0+cu130 & nvidia-*-cu13 untouched) and install exact Day-0 Qwen4 stack:
+      # transformers==5.26.0 + ms-swift==4.6.2 + peft==0.22.0 + liger-kernel + fla + tiktoken>=0.14.
+      # (verl<=0.10 pins transformers<5.19; we use ms-swift native FSDP2 SFT + native GRPO.)
+      RUN uv pip install --system --no-cache -v \
+            --default-index https://mirrors.aliyun.com/pypi/simple \
+            "transformers==5.26.0" \
+            "huggingface-hub>=2.4.0,<3.0" \
+            "tokenizers>=0.23.1,<0.24.0" \
             "tiktoken>=0.14.0" \
+            "ms-swift==4.6.2" \
+            "peft==0.22.0" \
+            "accelerate>=1.14.0" \
+            "liger-kernel>=0.8.0" \
             "qwen-vl-utils>=0.0.14" \
             "datasets>=3.4.0" \
             "pyyaml>=6.0.2" \
             "flash-linear-attention>=0.6.0" && \
-          python3 -c "import torch, transformers, swift, peft, tiktoken; print('OK:', torch.__version__, transformers.__version__, swift.__version__)"
+          python3 -c "import torch, transformers, swift, peft, tiktoken, trl, liger_kernel, fla; assert torch.version.cuda == '13.0', torch.version.cuda; print('OK:', torch.__version__, transformers.__version__, swift.__version__, peft.__version__)"
 
       ENTRYPOINT []
       WORKDIR /workspace

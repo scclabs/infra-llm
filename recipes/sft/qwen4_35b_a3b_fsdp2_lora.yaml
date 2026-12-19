@@ -2,8 +2,11 @@
 # Requires env: NGRAM_EMBEDDING_CPU_OFFLOAD=1 (offloads ~20.5B N-gram table to 1 TiB/node host RAM)
 
 model_type: qwen4_moe
-train_type: lora
+tuner_type: lora
 torch_dtype: bfloat16
+experts_impl: grouped_mm
+freeze_vit: true
+freeze_aligner: true
 
 # LoRA configuration (high rank on all-linear to adapt reasoning + Infra Dev without MoE collapse)
 lora_rank: 64
@@ -12,12 +15,11 @@ lora_dropout: 0.05
 target_modules:
   - all-linear
 
-# Sequence length & memory optimization (16K initial; bump to 32K once M1 memory profile confirms headroom)
+# Sequence length & memory optimization (8K–16K initial; bump to 32K once M1 memory profile confirms headroom)
 max_length: 16384
 packing: true
 gradient_checkpointing: true
-use_liger_kernel: true
-attn_impl: flash_attn
+attn_impl: sdpa
 
 # Distributed strategy: FSDP2 Hybrid Sharding avoids cross-node EP All-to-All over 2x25GbE
 fsdp: fsdp2

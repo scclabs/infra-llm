@@ -17,7 +17,7 @@ spec:
   spreadPolicy: Preferred
   podAnnotations:
     modelhub.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
-    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v1","mountPath":"/datasets/infra-cot-sft"}]'
+    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v2","mountPath":"/datasets/infra-cot-sft"}]'
   volumes:
     - name: checkpoints
       mountPath: /checkpoints

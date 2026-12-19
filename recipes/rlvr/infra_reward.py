@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic RLVR reward function for Infrastructure & AI Infra GRPO training.
 
-Compatible with `verl` custom reward manager and standalone GRPO trainers.
+Compatible with:
+  1. `ms-swift` native GRPO (`swift rlhf --rlhf_type grpo --external_plugins ... --reward_funcs infra_verifiable`)
+  2. `verl` custom reward manager (`compute_score`) and standalone GRPO trainers.
+
 Scores each rollout in [0.0, 1.0]:
   - Format bonus (0.10): valid `<think>...</think>` reasoning trace followed by substantive answer
   - Executable syntax verification (0.35 when exec_check present): `gofmt`, `yaml.safe_load_all`, `bash -n`
@@ -11,6 +14,7 @@ Scores each rollout in [0.0, 1.0]:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -100,3 +104,43 @@ def compute_score(data_source: str, solution_str: str, ground_truth: dict, extra
         raw = format_bonus + 0.90 * checklist_score
 
     return round(min(1.0, max(0.0, raw * penalty_factor)), 4)
+
+
+def score_batch(completions: list[str], solution: list, **kwargs) -> list[float]:
+    """Batch scorer shared by ms-swift ORM plugin and local tests."""
+    rewards: list[float] = []
+    for comp, sol in zip(completions, solution):
+        if isinstance(sol, str):
+            try:
+                gt = json.loads(sol)
+            except Exception:
+                gt = {}
+        elif isinstance(sol, dict):
+            gt = sol
+        else:
+            gt = {}
+        rewards.append(float(compute_score("infra_rlvr", comp or "", gt, extra_info=kwargs)))
+    return rewards
+
+
+# Optional ms-swift native GRPO plugin registration (supports both swift 3.x and 4.x module paths).
+_ORM_BASE = None
+_ORMS_MAP = None
+for _mod_name in ("swift.rewards", "swift.plugin.orm", "swift.plugin"):
+    try:
+        _mod = __import__(_mod_name, fromlist=["ORM", "orms"])
+        if hasattr(_mod, "ORM") and hasattr(_mod, "orms"):
+            _ORM_BASE = _mod.ORM
+            _ORMS_MAP = _mod.orms
+            break
+    except Exception:
+        continue
+
+if _ORM_BASE is not None and _ORMS_MAP is not None:
+
+    class InfraVerifiableORM(_ORM_BASE):
+        def __call__(self, completions: list[str], solution: list, **kwargs) -> list[float]:
+            return score_batch(completions, solution, **kwargs)
+
+    _ORMS_MAP["infra_verifiable"] = InfraVerifiableORM
+

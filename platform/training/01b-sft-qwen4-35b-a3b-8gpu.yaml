@@ -14,7 +14,7 @@ spec:
   image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
   podAnnotations:
     modelhub.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
-    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v1","mountPath":"/datasets/infra-cot-sft"}]'
+    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v2","mountPath":"/datasets/infra-cot-sft"}]'
   volumes:
     - name: checkpoints
       mountPath: /checkpoints
@@ -61,17 +61,20 @@ spec:
         swift sft \
           --model /models/qwen4-35b-a3b \
           --model_type qwen4_moe \
-          --train_type lora \
+          --tuner_type lora \
           --torch_dtype bfloat16 \
+          --experts_impl grouped_mm \
+          --freeze_vit true \
+          --freeze_aligner true \
           --dataset /datasets/infra-cot-sft/train.jsonl \
           --val_dataset /datasets/infra-cot-sft/val.jsonl \
           --num_train_epochs 3 \
           --per_device_train_batch_size 1 \
           --per_device_eval_batch_size 1 \
-          --gradient_accumulation_steps 4 \
+          --gradient_accumulation_steps 2 \
           --learning_rate 1e-4 \
           --lr_scheduler_type cosine \
-          --warmup_ratio 0.05 \
+          --warmup_ratio 0.08 \
           --weight_decay 0.01 \
           --max_length 8192 \
           --lora_rank 64 \
@@ -81,9 +84,36 @@ spec:
           --gradient_checkpointing true \
           --attn_impl sdpa \
           --fsdp fsdp2 \
-          --eval_steps 20 \
-          --save_steps 20 \
+          --eval_steps 10 \
+          --save_steps 15 \
           --save_total_limit 3 \
           --logging_steps 1 \
           --output_dir "${CHECKPOINT_DIR}" \
           --seed 42
+
+        echo "=== Exporting & Merging Best LoRA Checkpoint ==="
+        BEST_CKPT=$(python3 - <<'PY'
+        import glob, json, os
+        ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "v*-*", "checkpoint-*")), key=os.path.getmtime)
+        if not ckpts:
+            ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "checkpoint-*")), key=os.path.getmtime)
+        best = ckpts[-1]
+        for c in reversed(ckpts):
+            st = os.path.join(c, "trainer_state.json")
+            if os.path.exists(st):
+                d = json.load(open(st))
+                if d.get("best_model_checkpoint") and os.path.exists(d["best_model_checkpoint"]):
+                    best = d["best_model_checkpoint"]
+                    break
+        print(best)
+        PY
+        )
+        echo "Merging adapter: ${BEST_CKPT} -> ${CHECKPOINT_DIR}/merged"
+        rm -rf "${CHECKPOINT_DIR}/merged"
+        swift export \
+          --model /models/qwen4-35b-a3b \
+          --model_type qwen4_moe \
+          --adapters "${BEST_CKPT}" \
+          --merge_lora true \
+          --output_dir "${CHECKPOINT_DIR}/merged"
+        ls -lh "${CHECKPOINT_DIR}/merged" | head -n 20
