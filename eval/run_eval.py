@@ -18,8 +18,10 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 from collections import defaultdict
@@ -35,9 +37,12 @@ def call_openai_chat(
     api_key: str,
     model: str,
     prompt: str,
-    max_tokens: int = 4096,
+    max_tokens: int = 3072,
     temperature: float = 0.2,
-    timeout: int = 240,
+    timeout: int = 360,
+    extra_headers: dict[str, str] | None = None,
+    insecure: bool = False,
+    disable_thinking: bool = False,
 ) -> tuple[str, str, float]:
     url = base_url.rstrip("/") + "/chat/completions"
     payload = {
@@ -56,17 +61,23 @@ def call_openai_chat(
         "max_tokens": max_tokens,
         "temperature": temperature,
     }
+    if disable_thinking:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
+        headers=headers,
         method="POST",
     )
+    ctx = ssl._create_unverified_context() if (insecure and url.startswith("https://")) else None
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         body = json.loads(resp.read().decode("utf-8"))
     dt = time.time() - t0
     msg = body["choices"][0]["message"]
@@ -178,41 +189,85 @@ def main() -> int:
     ap.add_argument("--model", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--concurrency", type=int, default=4)
-    ap.add_argument("--max-tokens", type=int, default=4096)
+    ap.add_argument("--max-tokens", type=int, default=3072)
     ap.add_argument("--timeout", type=int, default=360)
+    ap.add_argument("--retries", type=int, default=2)
+    ap.add_argument("--header", action="append", default=[], help="Extra HTTP header 'Key: Value'")
+    ap.add_argument("--insecure", action="store_true", help="Skip TLS verification for self-signed dev gateways")
+    ap.add_argument("--disable-thinking", action="store_true", help="Send chat_template_kwargs.enable_thinking=False")
+    ap.add_argument("--resume", action="store_true", help="Resume from <out>.progress.jsonl if present")
     args = ap.parse_args()
 
+    extra_headers: dict[str, str] = {}
+    for h in args.header:
+        if ":" in h:
+            k, v = h.split(":", 1)
+            extra_headers[k.strip()] = v.strip()
+
     tasks = [json.loads(line) for line in open(args.bench, encoding="utf-8") if line.strip()]
-    results = []
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_path = out_path.with_suffix(out_path.suffix + ".progress.jsonl")
+
+    done_by_id: dict[str, dict] = {}
+    if args.resume and progress_path.exists():
+        for line in open(progress_path, encoding="utf-8"):
+            if line.strip():
+                rec = json.loads(line)
+                if not rec.get("error"):
+                    done_by_id[rec["id"]] = rec
+        print(f"Resumed {len(done_by_id)}/{len(tasks)} completed tasks from {progress_path}", flush=True)
+    elif progress_path.exists():
+        progress_path.unlink()
+
+    lock = threading.Lock()
 
     def _run_one(task: dict) -> dict:
-        try:
-            reasoning, content, dt = call_openai_chat(
-                args.base_url,
-                args.api_key,
-                args.model,
-                task["prompt"],
-                max_tokens=args.max_tokens,
-                timeout=args.timeout,
-            )
-            sc = score_response(task, reasoning, content)
-            sc["latency_s"] = round(dt, 2)
-            sc["reasoning_chars"] = len(reasoning)
-            sc["content_chars"] = len(content)
-            sc["response"] = content
-            return sc
-        except Exception as exc:
-            return {
-                "id": task["id"],
-                "domain": task["domain"],
-                "score": 0.0,
-                "error": str(exc),
-            }
+        if task["id"] in done_by_id:
+            return done_by_id[task["id"]]
+        last_err = ""
+        for attempt in range(args.retries + 1):
+            try:
+                reasoning, content, dt = call_openai_chat(
+                    args.base_url,
+                    args.api_key,
+                    args.model,
+                    task["prompt"],
+                    max_tokens=args.max_tokens,
+                    timeout=args.timeout,
+                    extra_headers=extra_headers,
+                    insecure=args.insecure,
+                    disable_thinking=args.disable_thinking,
+                )
+                sc = score_response(task, reasoning, content)
+                sc["latency_s"] = round(dt, 2)
+                sc["reasoning_chars"] = len(reasoning)
+                sc["content_chars"] = len(content)
+                sc["response"] = content
+                with lock:
+                    with open(progress_path, "a", encoding="utf-8") as pf:
+                        pf.write(json.dumps(sc, ensure_ascii=False) + "\n")
+                return sc
+            except Exception as exc:
+                last_err = str(exc)
+                if attempt < args.retries:
+                    time.sleep(3 * (attempt + 1))
+        return {
+            "id": task["id"],
+            "domain": task["domain"],
+            "score": 0.0,
+            "error": last_err,
+        }
 
+    results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as ex:
         for res in ex.map(_run_one, tasks):
             results.append(res)
-            print(f"[{res['id']}] domain={res['domain']} score={res['score']:.3f} err={res.get('error','')}", flush=True)
+            print(
+                f"[{len(results):02d}/{len(tasks)}] [{res['id']}] domain={res['domain']} "
+                f"score={res['score']:.3f} exec={res.get('exec_passed')} lat={res.get('latency_s', 0)}s err={res.get('error','')}",
+                flush=True,
+            )
 
     by_domain = defaultdict(list)
     for r in results:

@@ -17,8 +17,9 @@ spec:
     image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
     servingPort: 8000
     command:
-      - swift
-      - deploy
+      - python3
+      - -c
+      - 'import sys, transformers.modeling_utils as mu; mu.PreTrainedModel.set_use_kernels = lambda self, *a, **kw: None; from swift.pipelines import deploy_main; sys.argv = ["swift-deploy"] + sys.argv[1:]; deploy_main()'
     args:
       - --model=/models
       - --model_type=qwen4_moe
