@@ -1,0 +1,27 @@
+{
+  "cpt_chunks": 2161,
+  "v3_unique_verified": 500,
+  "v3_rejected": 0,
+  "v3_domains": {
+    "k8s_core": 80,
+    "network": 80,
+    "storage": 80,
+    "training": 41,
+    "linux_os": 40,
+    "gpu_sre": 40,
+    "inference": 40,
+    "ai_infra": 39,
+    "agent_infra": 30,
+    "hpc": 30
+  },
+  "v3_archetypes": {
+    "incident-rca": 172,
+    "code-iac": 143,
+    "multiturn-sre": 110,
+    "anti-hallucination": 75
+  },
+  "v2_replay_train": 558,
+  "v2_replay_val": 42,
+  "final_train_dualmode": 1500,
+  "final_val_dualmode": 100
+}

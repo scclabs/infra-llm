@@ -1,0 +1,138 @@
+# Infra-LLM v3 Stage C (Single-node 8×RTX 5090): Scaled On-Policy Verifiable RLVR-DPO/RPO
+# Initialized from v3 Stage B merged checkpoint (`/checkpoints/infra-llm-v3/stage-b-merged`).
+# Trains on deterministic executable-verified `(chosen, rejected)` preference pairs generated
+# on-policy from v3 Stage B via `vLLM TP=4` (~215 tok/s) across 160 disjoint 10-domain RLVR
+# prompts (`data/v3/rlvr_v3_prompts.jsonl`), scored by `recipes/rlvr/infra_reward.py`
+# (`gofmt -e`, `yaml.safe_load_all`, `bash -n`, technical checklist assertions, anti-hallucination
+# refusal penalties) and staged at `/checkpoints/infra-llm-v3/rlvr_v3_onpolicy_dpo.jsonl`.
+#
+# Uses RAM-backed `/dev/shm/modelscope` for Qwen4 39 GiB PLE ngram_embedding mmap cache
+# (eliminating GPFS mmfslinux cxiWaitEventWait page-fault storms), PEFT LoRA implicit reference
+# policy (`r=32`, `alpha=64`), FSDP2 `FULL_STATE_DICT`, and CPU `swift export --merge_lora true`.
+apiVersion: training.scclabs.dev/v1alpha1
+kind: TrainTask
+metadata:
+  name: infra-llm-v3-rlvr-dpo-8gpu
+  namespace: infra-llm
+  labels:
+    kueue.x-k8s.io/queue-name: ondemand
+spec:
+  description: "Infra-LLM v3 Stage C (8x RTX 5090): Scaled On-Policy Verifiable RLVR-DPO/RPO (10 domains)"
+  image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+  volumes:
+    - name: checkpoints
+      mountPath: /checkpoints
+      persistentVolumeClaim:
+        claimName: infra-llm-checkpoints
+  checkpoint:
+    dir: /checkpoints/infra-llm-v3
+  env:
+    - name: NGRAM_EMBEDDING_CPU_OFFLOAD
+      value: "1"
+    - name: PYTORCH_CUDA_ALLOC_CONF
+      value: "expandable_segments:True"
+    - name: TOKENIZERS_PARALLELISM
+      value: "false"
+    - name: HF_HUB_OFFLINE
+      value: "1"
+    - name: TRANSFORMERS_OFFLINE
+      value: "1"
+    - name: PYTHONPATH
+      value: "/checkpoints/pycompat"
+    - name: MODELSCOPE_CACHE
+      value: "/dev/shm/modelscope"
+    - name: HF_DATASETS_CACHE
+      value: "/dev/shm/hf_datasets"
+    - name: PYTHONUNBUFFERED
+      value: "1"
+  debug:
+    retainOnFailureSeconds: 1800
+  faultTolerance:
+    autoRestart: true
+    maxRestarts: 2
+    maxRuntimeSeconds: 86400
+  roles:
+    - name: worker
+      replicas: 1
+      podLabels:
+        workspace.scclabs.dev/instance-type: gpu-5090-8x
+      resources:
+        cpu: "88"
+        memory: 900Gi
+        nvidia.com/gpu: "8"
+      script: |
+        set -euo pipefail
+        nvidia-smi -L
+        ls -la "${CHECKPOINT_DIR}/stage-b-merged/model.safetensors.index.json"
+        wc -l "${CHECKPOINT_DIR}/rlvr_v3_onpolicy_dpo.jsonl"
+        mkdir -p "${CHECKPOINT_DIR}/stage-c-dpo" /dev/shm/modelscope /dev/shm/hf_datasets
+
+        echo "=== Stage C: Scaled On-Policy Verifiable RLVR-DPO/RPO (2 epochs, beta=0.1, rpo_alpha=0.5) ==="
+        NPROC_PER_NODE=8 \
+        swift rlhf \
+          --rlhf_type dpo \
+          --model "${CHECKPOINT_DIR}/stage-b-merged" \
+          --model_type qwen4_moe \
+          --tuner_type lora \
+          --torch_dtype bfloat16 \
+          --experts_impl grouped_mm \
+          --freeze_vit true \
+          --freeze_aligner true \
+          --dataset "${CHECKPOINT_DIR}/rlvr_v3_onpolicy_dpo.jsonl" \
+          --num_train_epochs 2 \
+          --per_device_train_batch_size 1 \
+          --gradient_accumulation_steps 1 \
+          --learning_rate 1.5e-5 \
+          --lr_scheduler_type cosine \
+          --warmup_ratio 0.15 \
+          --weight_decay 0.01 \
+          --beta 0.1 \
+          --rpo_alpha 0.5 \
+          --max_length 3072 \
+          --truncation_strategy right \
+          --lora_rank 32 \
+          --lora_alpha 64 \
+          --lora_dropout 0.05 \
+          --target_modules all-linear \
+          --group_by_length true \
+          --attn_impl sdpa \
+          --fsdp /checkpoints/pycompat/fsdp2_full_sd.json \
+          --save_only_model true \
+          --save_steps 10 \
+          --save_total_limit 3 \
+          --logging_steps 1 \
+          --output_dir "${CHECKPOINT_DIR}/stage-c-dpo" \
+          --seed 42
+
+        STAGE_C_CKPT=$(python3 - <<'PY'
+        import glob, os
+        ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "stage-c-dpo", "v*-*", "checkpoint-*")), key=os.path.getmtime)
+        ckpts = [c for c in ckpts if os.path.exists(os.path.join(c, "adapter_model.safetensors"))]
+        print(ckpts[-1])
+        PY
+        )
+        echo "Merging Final Infra-LLM v3 Stage C adapter: ${STAGE_C_CKPT} -> ${CHECKPOINT_DIR}/merged"
+        rm -rf "${CHECKPOINT_DIR}/merged"
+        NGRAM_EMBEDDING_CPU_OFFLOAD=0 \
+        swift export \
+          --model "${CHECKPOINT_DIR}/stage-b-merged" \
+          --model_type qwen4_moe \
+          --adapters "${STAGE_C_CKPT}" \
+          --merge_lora true \
+          --device_map cpu \
+          --output_dir "${CHECKPOINT_DIR}/merged"
+        for f in "${CHECKPOINT_DIR}/stage-b-merged"/*.py "${CHECKPOINT_DIR}/stage-b-merged/tiktoken.model"; do
+          [ -e "$f" ] && cp -n "$f" "${CHECKPOINT_DIR}/merged/" || true
+        done
+        if [ -d "${CHECKPOINT_DIR}/stage-b-merged/tokenizer-compat" ] && [ ! -d "${CHECKPOINT_DIR}/merged/tokenizer-compat" ]; then
+          cp -r "${CHECKPOINT_DIR}/stage-b-merged/tokenizer-compat" "${CHECKPOINT_DIR}/merged/"
+        fi
+        python3 - <<'PY'
+        import json, os
+        idx = json.load(open(os.path.join(os.environ["CHECKPOINT_DIR"], "merged", "model.safetensors.index.json")))
+        wm = idx["weight_map"]
+        ngram = [k for k in wm if "ngram_embedding" in k]
+        print(f"Final Infra-LLM v3 merged checkpoint verified: {len(wm)} weight keys, ngram keys={len(ngram)}")
+        assert ngram, "ERROR: ngram_embedding missing from merged v3 checkpoint!"
+        PY
+        ls -lh "${CHECKPOINT_DIR}/merged"

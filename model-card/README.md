@@ -23,50 +23,43 @@ tags:
   - vllm
 ---
 
-# Infra-LLM v2 (`Qwen4-35B-A3B` Infrastructure Specialist)
+# Infra-LLM v3 (`Qwen4-35B-A3B` 10-Domain Infrastructure Specialist)
 
-**Infra-LLM v2** is an open-source, domain-specialized reasoning and engineering LLM fine-tuned from [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (MoE, ~3.8B active parameters + 20.5B Per-Layer N-gram/Engram table) for **Linux Kernel, Storage, Networking/eBPF, RoCEv2/RDMA, Kubernetes Operations, GPU Cluster SRE, and Infrastructure Development (Go Operators / IaC / Bash)**.
+**Infra-LLM v3** is an open-source, domain-specialized reasoning and engineering LLM fine-tuned from [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (MoE, ~3.8B active parameters + 20.5B Per-Layer N-gram/Engram table) across **10 Infrastructure & AI Compute Platform domains**: Linux Kernel/eBPF, Kubernetes Core & Go Operators, Networking/Cilium/SR-IOV/RoCEv2, Storage (GPFS ECE / Ceph / 3FS / Lustre / CSI), AI Platform Scheduling (Kueue TAS / Volcano / DRA), GPU Cluster SRE, Distributed Training (NCCL / FSDP2 / Megatron / verl), LLM Inference (vLLM / SGLang / llm-d / GAIE), Agent Infra (Agent Sandbox / DevBox / containerd NRI / MCP), and Converged HPC (`soperator` Slurm-on-K8s / OpenMPI / PMIx / UCX).
 
-Trained end-to-end on a single 8× RTX 5090 node (`bz1-dev1`) using the cloud-native [`scclabs`](https://github.com/scclabs) AI training & serving stack, **Infra-LLM v2** closes **71.2%** of the gap between base `Qwen4-35B-A3B` and frontier general models (**Gemini 4 Carbon**) on **InfraBench v1**, while more than doubling executable code verification accuracy (**84.4%** vs **37.5%**) and cutting response verbosity by **38.6%**.
+Trained end-to-end on a single 8× RTX 5090 node via Domain Continued Pre-Training (CPT `r=128`, `2.29M` tokens) + Scaled Dual-Mode Grounded RFT (`1,500` verified trajectories, `r=64`), **Infra-LLM v3** reaches **`94.0%` bare / `96.5%` (+Hybrid BM25 RAG)** on **InfraBench v1** (within **0.7 pts** of Gemini 4 Carbon `97.2%`) and **`88.4%` bare / `92.6%` (+RAG)** across all **80 InfraBench v1 + v2 Extra-40 tasks** (**`98.5%`** executable syntax pass rate, **3.5× faster** than Base).
 
-- **Hugging Face (Full Merged BF16, 33 shards, ~105.8 GiB)**: [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B)
-- **Hugging Face (Compact Standalone LoRA, `r=96`, ~631 MB)**: [`scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA)
-- **Code, Recipes, Platform Manifests & Eval Traces**: [https://github.com/scclabs/infra-llm](https://github.com/scclabs/infra-llm)
+- **Hugging Face (Full Merged BF16, ~105.8 GiB)**: [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B)
+- **Hugging Face (Compact Standalone LoRA)**: [`scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA)
+- **Code, Recipes, Hybrid RAG Index Builder, Platform Manifests & Eval Traces**: [https://github.com/scclabs/infra-llm](https://github.com/scclabs/infra-llm)
 - **License**: Apache License 2.0
-- **Architecture**: `Qwen4MoeForConditionalGeneration` (BF16 merged weights, 33 safetensors shards, ~105.8 GiB including 20.5B PLE/Engram embedding table)
+- **Architecture**: `Qwen4MoeForConditionalGeneration` (BF16 merged weights including 20.5B PLE/Engram embedding table)
 - **Dual-Mode Support**: Trained jointly on both **Thinking-ON (`<think>...</think>`)** deep root-cause reasoning and **Thinking-OFF (`<think></think>`)** concise production answers.
 
 ---
 
-## Benchmark Results (InfraBench v1)
+## Benchmark Results (80 Held-Out Tasks: InfraBench v1 + 10-Domain InfraBench v2 Extra-40)
 
-Evaluated across **40 held-out production infrastructure tasks** (**32** with deterministic executable verification via `gofmt -e`, `yaml.safe_load_all`, and `bash -n`):
+Evaluated apples-to-apples on Day-0 `vLLM Qwen4 TP=4` (`max_tokens=6144`, deterministic executable verification via `gofmt -e`, `yaml.safe_load_all`, and `bash -n`):
 
-| Model / Stage | Overall | Checklist | Exec Pass (`gofmt`/`yaml`/`bash -n`) | Perfect `1.00` | Avg Chars (Non-Thinking) | AI Infra / RDMA | Linux / eBPF | K8s Ops | Infra Dev (Go/IaC) |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Gemini 4 Carbon (Blind Teacher Ceiling) | **97.2%** | 96.0% | 32/32 (100.0%) | 32/40 | — | 93.6% | 96.4% | 98.8% | 100.0% |
-| Base `Qwen/Qwen4-35B-A3B` (Zero-shot) | 67.3% | 82.5% | 12/32 (37.5%) | 10/40 | 9,803 | 58.0% | 63.6% | 74.8% | 72.8% |
-| M3 `Infra-LLM SFT v1` (FSDP2 LoRA) | 74.8% (+7.5) | 89.0% (+6.5) | 15/32 (46.9%) | 12/40 | 9,296 | 76.8% | 74.4% | 74.0% | 74.0% |
-| **M4b `Infra-LLM v2` (Final)** | **88.6% (+21.3)** | **91.0% (+8.5)** | **27/32 (84.4%)** | **24/40** | **6,016 (-38.6%)** | **82.0% (+24.0)** | **88.4% (+24.8)** | **91.2% (+16.4)** | **92.8% (+20.0)** |
-
-### Key Gains Over Base `Qwen/Qwen4-35B-A3B`
-- **+46.9 pp** executable syntax/build pass rate (`12/32 → 27/32`, **2.25×** higher)
-- **+24.8 pp** on Linux Kernel, Storage & eBPF Networking (`63.6% → 88.4%`)
-- **+24.0 pp** on AI Infrastructure, GPU Xid & RoCEv2/NCCL (`58.0% → 82.0%`)
-- **+20.0 pp** on Infrastructure Development: Go Operators & IaC (`72.8% → 92.8%`)
-- **+16.4 pp** on Kubernetes Operations & Scheduling (`74.8% → 91.2%`)
-- **-38.6%** average response length in non-thinking mode (`9,803 → 6,016` chars), drastically reducing truncation and wall-clock latency
+| Model / Variant | InfraBench v1 (40) | InfraBench v2 Extra-40 (40) | **80-Task Combined** | Exec Pass (66) | Avg Latency |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| Gemini 4 Carbon (Blind Reference) | **97.2%** (`32/32`) | — | — | `32/32` (`100.0%`) | — |
+| Base `Qwen/Qwen4-35B-A3B` | `76.8%` (`17/32`) | `74.4%` (`24/34`) | `75.6%` | `41/66` (`62.1%`) | `35.7s` |
+| Base `Qwen/Qwen4-35B-A3B` + Hybrid RAG | — | `82.6%` (`27/34`) | — | `27/34` (`79.4%`) | `40.7s` |
+| `Infra-LLM v2` (bare / +RAG) | `88.6%`† | `81.5%` / `86.5%` | `85.1%` | `59/66` (`89.4%`) | `18.0s` / `14.7s` |
+| **`Infra-LLM v3` (bare)** | **`94.0%` (+17.2)** | **`82.8%` (+8.4)** | **`88.4%` (+12.8)** | **`63/66` (`95.5%`)** | **`14.4s`** |
+| **`Infra-LLM v3` + Hybrid BM25 RAG** | **`96.5%` (+19.7)** | **`88.7%` (+14.3)** | **`92.6%` (+17.0)** | **`65/66` (`98.5%`)** | **`10.2s`** |
 
 ---
 
-## Training Method
+## Training Method (`Infra-LLM v3`)
 
-1. **Grounded Data Synthesis & Sandbox Verification**: Synthesized multi-domain SRE & Infra-Dev trajectories covering AI Infra/RDMA (30%), Linux/Storage/eBPF (25%), Kubernetes Ops (25%), and Go/IaC Dev (20%), filtered through deterministic syntax/compiler checks (`gofmt -e`, `yaml.safe_load_all`, `bash -n`).
-2. **Stage A — Dual-Mode Verified RFT**: FSDP2 LoRA (`r=64`, `alpha=128`, `all-linear`, `group_by_length=true`) over `558` train / `42` val dual-mode samples (`244` Thinking-ON `<think>...</think>` + `244` Thinking-OFF `<think></think>` + `70` verified on-policy RLVR winners), achieving `eval_loss = 0.9136` and `eval_token_acc = 76.60%` on 8× RTX 5090 (`56m 21s`, peak `30.44 GiB` VRAM).
-3. **Stage B — Anchored On-Policy RLVR-DPO/RPO**: Extracted `35` high-margin (`+0.306`) on-policy preference pairs scored by deterministic executable verifiers, followed by anchored DPO/RPO (`beta=0.1`, `rpo_alpha=0.5`, `lr=1.5e-5`, `5m 23s`).
-4. **Full BF16 Weight Merge**: Merged LoRA adapters cleanly back into full `Qwen4-35B-A3B` BF16 weights (`1,435` weight keys, `128` PLE N-gram shards preserved).
+1. **Stage A — Domain Mid-Training / CPT (`swift pt`, `r=128, alpha=256`, 2 epochs)**: Continued pre-training on `2,161` sanitized infrastructure chunks (`~2.29M` tokens from production Kubernetes/storage cookbooks, Go Operator patterns, and `311` resolved upstream bugfix PRs/Issues across 13 CNCF/AI infra repos) on 8× RTX 5090 (`49m 23s`, `/dev/shm` tmpfs PLE cache).
+2. **Stage B — Scaled Dual-Mode Grounded RFT (`swift sft`, `r=64, alpha=128`, 2 epochs)**: `1,500` train / `100` val verified trajectories across all 10 domains (including `110` 4-turn SRE investigations and `75` anti-hallucination trap defenses; `1,003/1,003` code blocks verified), converging to `eval_loss = 0.9099` / `eval_token_acc = 77.10%` in `36m 21s`.
+3. **Layer 3 — Hybrid BM25 + Technical-Symbol RAG (`web/rag.py`)**: Zero-dependency `3,419`-chunk retriever (`0.9–1.8 ms` latency) stacking `+4.2 pp` on top of `Infra-LLM v3` weights (`88.4% → 92.6%`).
 
-Full training recipes and experiment logs are available in [scclabs/infra-llm](https://github.com/scclabs/infra-llm/blob/main/experiments/log/2026-12-20-004-m4-rlvr-v2.md).
+Full training recipes and ablations (including Stage C 103-pair RLVR-DPO ablation) are documented in [scclabs/infra-llm](https://github.com/scclabs/infra-llm/blob/main/experiments/log/2026-12-21-005-m5-infra-llm-v3.md).
 
 ---
 

@@ -45,6 +45,8 @@ spec:
               value: "8080"
             - name: STATIC_DIR
               value: "/app/static"
+            - name: RAG_CHUNKS_PATH
+              value: "/app/rag/rag_chunks.jsonl"
             - name: BASE_API_URL
               value: "http://qwen4-35b-a3b-base.infra-llm.svc.cluster.local:8000"
             - name: BASE_MODEL_ID
@@ -91,8 +93,16 @@ spec:
               subPath: server.py
               readOnly: true
             - name: app-code
+              mountPath: /app/rag.py
+              subPath: rag.py
+              readOnly: true
+            - name: app-code
               mountPath: /app/static/index.html
               subPath: index.html
+              readOnly: true
+            - name: rag-data
+              mountPath: /app/rag
+              subPath: rag
               readOnly: true
             - name: tmp
               mountPath: /tmp
@@ -100,6 +110,10 @@ spec:
         - name: app-code
           configMap:
             name: infra-llm-arena-app
+        - name: rag-data
+          persistentVolumeClaim:
+            claimName: infra-llm-checkpoints
+            readOnly: true
         - name: tmp
           emptyDir: {}
 ---

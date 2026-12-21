@@ -1,4 +1,4 @@
-# Production High-Throughput vLLM TP=4 Serving for Final Infra-LLM v2 (Dual-Mode RFT + RLVR-DPO)
+# Production High-Throughput vLLM TP=4 Serving for Final Infra-LLM v3 (Domain CPT + Dual-Mode RFT + On-Policy RLVR-DPO)
 # Runs official Day-0 vLLM Qwen4 (`cr.dev1.bz1.paratera.com:7443/infra-llm/vllm-qwen4:v0.1.0`) on
 # 4× RTX 5090 (Blackwell sm_120) with Tensor Parallelism=4, pinned host-RAM PLE/Engram offloading,
 # language-model-only mode, and Prefix Caching.
@@ -8,7 +8,7 @@ metadata:
   name: qwen4-35b-a3b-eval
   namespace: infra-llm
 spec:
-  displayName: Infra-LLM v2 (vLLM TP=4, Dual-Mode RFT + RLVR-DPO)
+  displayName: Infra-LLM v3 (vLLM TP=4, Domain CPT + Dual-Mode RFT)
   poolMode: DedicatedTenant
   queueName: ondemand
   rollout:
@@ -73,8 +73,8 @@ spec:
         failureThreshold: 6
   modelRef:
     pvcName: infra-llm-checkpoints
-    subPath: infra-llm-v2-rlvr
-    checkpointSubPath: merged
+    subPath: infra-llm-v3
+    checkpointSubPath: stage-b-merged
   topology:
     mode: SingleNode
     replicas: 1

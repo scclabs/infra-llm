@@ -43,19 +43,20 @@ def call_openai_chat(
     extra_headers: dict[str, str] | None = None,
     insecure: bool = False,
     disable_thinking: bool = False,
+    rag_context: str = "",
 ) -> tuple[str, str, float]:
     url = base_url.rstrip("/") + "/chat/completions"
+    sys_prompt = (
+        "You are a Principal Infrastructure & AI Infrastructure Engineer specializing in "
+        "Linux kernel, storage, networking/eBPF/RoCEv2, Kubernetes, GPU clusters, and Go operators. "
+        "Provide rigorous, concrete, production-ready diagnosis and code."
+    )
+    if rag_context:
+        sys_prompt = sys_prompt + "\n\n" + rag_context
     payload = {
         "model": model,
         "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are a Principal Infrastructure & AI Infrastructure Engineer specializing in "
-                    "Linux kernel, storage, networking/eBPF/RoCEv2, Kubernetes, GPU clusters, and Go operators. "
-                    "Provide rigorous, concrete, production-ready diagnosis and code."
-                ),
-            },
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": prompt},
         ],
         "max_tokens": max_tokens,
@@ -195,8 +196,17 @@ def main() -> int:
     ap.add_argument("--header", action="append", default=[], help="Extra HTTP header 'Key: Value'")
     ap.add_argument("--insecure", action="store_true", help="Skip TLS verification for self-signed dev gateways")
     ap.add_argument("--disable-thinking", action="store_true", help="Send chat_template_kwargs.enable_thinking=False")
+    ap.add_argument("--rag-chunks", default="", help="Optional path to rag_chunks.jsonl for Hybrid BM25 RAG evaluation")
     ap.add_argument("--resume", action="store_true", help="Resume from <out>.progress.jsonl if present")
     args = ap.parse_args()
+
+    rag_index = None
+    if args.rag_chunks:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "web"))
+        from rag import InfraBM25Index
+        rag_index = InfraBM25Index(args.rag_chunks)
+        print(f"Loaded Hybrid BM25 RAG index: {len(rag_index.docs)} chunks", flush=True)
 
     extra_headers: dict[str, str] = {}
     for h in args.header:
@@ -228,6 +238,10 @@ def main() -> int:
         last_err = ""
         for attempt in range(args.retries + 1):
             try:
+                rag_ctx = ""
+                if rag_index is not None:
+                    hits = rag_index.search(task["prompt"], top_k=4, max_chars_total=5200)
+                    rag_ctx = rag_index.format_context(hits)
                 reasoning, content, dt = call_openai_chat(
                     args.base_url,
                     args.api_key,
@@ -238,6 +252,7 @@ def main() -> int:
                     extra_headers=extra_headers,
                     insecure=args.insecure,
                     disable_thinking=args.disable_thinking,
+                    rag_context=rag_ctx,
                 )
                 sc = score_response(task, reasoning, content)
                 sc["latency_s"] = round(dt, 2)

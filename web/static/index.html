@@ -578,6 +578,24 @@
     max-height: 280px;
     overflow-y: auto;
   }
+  .rag-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 10px;
+  }
+  .rag-chip {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   /* Markdown */
   .md > :first-child { margin-top: 0; }
@@ -845,7 +863,7 @@
       <span class="brand-name">Infra-LLM</span>
       <button type="button" class="status-group" id="btn-status-modal" title="查看模型健康与 InfraBench v1 基准">
         <span class="st-item"><span class="dot" id="dot-base"></span>Base</span>
-        <span class="st-item"><span class="dot" id="dot-final"></span>v2</span>
+        <span class="st-item"><span class="dot" id="dot-final"></span>v3</span>
         <span class="hide-sm" style="color:var(--accent);font-weight:600;">88.6%</span>
       </button>
     </div>
@@ -872,36 +890,38 @@
   <div class="modal-backdrop" id="bench-modal">
     <div class="modal" role="dialog" aria-label="模型状态与评测基准">
       <div class="modal-head">
-        <h3>InfraBench v1 基准 & 线上服务</h3>
+        <h3>InfraBench 80 题全量基准 & 线上服务</h3>
         <button type="button" class="icon-btn square" id="btn-close-modal">✕</button>
       </div>
       <div class="bench-kpis">
         <div class="bench-kpi">
-          <div class="bench-kpi-l">Infra-LLM v2 总分</div>
-          <div class="bench-kpi-v">88.6%</div>
-          <div class="bench-kpi-s">Base 67.3% (+21.3)</div>
+          <div class="bench-kpi-l">v3 (80 题 / +RAG)</div>
+          <div class="bench-kpi-v">88.4% / 92.6%</div>
+          <div class="bench-kpi-s">Base 75.6% (+12.8 / +17.0)</div>
         </div>
         <div class="bench-kpi">
           <div class="bench-kpi-l">代码可执行通过率</div>
-          <div class="bench-kpi-v">84.4%</div>
-          <div class="bench-kpi-s">27/32 · Base 2.25×</div>
+          <div class="bench-kpi-v">95.5% / 98.5%</div>
+          <div class="bench-kpi-s">63/66 · RAG 65/66 (Base 62.1%)</div>
         </div>
         <div class="bench-kpi">
-          <div class="bench-kpi-l">逼近 Gemini 4 Carbon</div>
-          <div class="bench-kpi-v">71.2%</div>
-          <div class="bench-kpi-s">Carbon 97.2% 天花板</div>
+          <div class="bench-kpi-l">InfraBench v1 + RAG</div>
+          <div class="bench-kpi-v">96.5%</div>
+          <div class="bench-kpi-s">Carbon 97.2% (仅差 0.7)</div>
         </div>
       </div>
       <table class="bench-table">
         <thead>
-          <tr><th>领域 / 指标</th><th>Base</th><th>Infra-LLM v2</th><th>提升</th></tr>
+          <tr><th>评测集 / 领域</th><th>Base</th><th>v3 裸权重</th><th>v3 + RAG</th></tr>
         </thead>
         <tbody>
-          <tr><td>AI Infra / RDMA / GPU</td><td>58.0%</td><td>82.0%</td><td class="pos">+24.0</td></tr>
-          <tr><td>Linux / Storage / eBPF</td><td>63.6%</td><td>88.4%</td><td class="pos">+24.8</td></tr>
-          <tr><td>Kubernetes Ops & Sched</td><td>74.8%</td><td>91.2%</td><td class="pos">+16.4</td></tr>
-          <tr><td>Infra Dev (Go / IaC)</td><td>72.8%</td><td>92.8%</td><td class="pos">+20.0</td></tr>
-          <tr><td>平均输出字数（非思考）</td><td>9,803</td><td>6,016</td><td class="pos">-38.6%</td></tr>
+          <tr><td>InfraBench v1 (40 题)</td><td>76.8%</td><td>94.0%</td><td class="pos">96.5%</td></tr>
+          <tr><td>InfraBench v2 Extra-40 (10 域)</td><td>74.4%</td><td>82.8%</td><td class="pos">88.7%</td></tr>
+          <tr><td>80 题综合均分</td><td>75.6%</td><td>88.4%</td><td class="pos">92.6%</td></tr>
+          <tr><td>v1 · Infra Dev (Go / IaC)</td><td>74.0%</td><td>100.0%</td><td class="pos">100.0%</td></tr>
+          <tr><td>v1 · Linux / Storage / eBPF</td><td>78.8%</td><td>96.4%</td><td class="pos">98.8%</td></tr>
+          <tr><td>v2 · Inference / Linux / GPU / Storage</td><td>68.4%</td><td>88.3%</td><td class="pos">96.3%</td></tr>
+          <tr><td>平均单题延迟 (vLLM TP=4)</td><td>35.7s</td><td>14.4s</td><td class="pos">10.2s (3.5×)</td></tr>
         </tbody>
       </table>
       <div id="modal-live-status" style="font-size:12px;color:var(--fg-muted);display:flex;flex-direction:column;gap:4px;"></div>
@@ -910,9 +930,9 @@
 
   <main>
     <section class="welcome" id="welcome">
-      <div class="welcome-badge">Qwen4-35B-A3B · 8×RTX 5090 · 双模型实时同屏对比</div>
-      <h1>Base vs Infra-LLM v2</h1>
-      <p>面向 Linux、存储、eBPF/RoCEv2、Kubernetes 与 Go 基础设施工程的专用模型。支持对话历史自动持久化、断点续传流式输出与自动代码语法校验。</p>
+      <div class="welcome-badge">Qwen4-35B-A3B · 10 领域 CPT+RFT · Hybrid BM25 RAG (3,419 块)</div>
+      <h1>Base vs Infra-LLM v3</h1>
+      <p>覆盖 Linux、K8s、网络/RDMA、GPFS/3FS/Ceph 存储、AI 平台调度、GPU 运维、训练/推理、Agent 沙箱与 HPC 十领域。支持一键开启 <strong>📚 知识库</strong> 检索增强与代码语法实时校验。</p>
       <div class="preset-grid" id="preset-grid"></div>
     </section>
 
@@ -926,7 +946,7 @@
           <span>对比模式</span>
           <select id="sel-mode">
             <option value="both" selected>双模型同时对比</option>
-            <option value="final">仅 Infra-LLM v2</option>
+            <option value="final">仅 Infra-LLM v3</option>
             <option value="base">仅 Base Qwen4</option>
           </select>
         </div>
@@ -964,13 +984,14 @@
           <textarea
             id="prompt-input"
             rows="1"
-            placeholder="输入 Linux / K8s / RDMA / Go 基础设施问题，同时对比 Base 与 v2…"
+            placeholder="输入 Linux / K8s / 存储 / RDMA / AI Infra / Agent / HPC 问题，同时对比 Base 与 v3…"
           ></textarea>
           <button type="button" class="send-btn" id="btn-action" title="发送对比">↑</button>
         </div>
         <div class="composer-meta">
           <div class="chip-bar">
             <button type="button" class="mini-chip" id="btn-think">深度思考</button>
+            <button type="button" class="mini-chip" id="btn-rag" title="检索 k8s-in-action / storage-journey / 上游 Bugfix 知识库注入参考">📚 知识库</button>
             <button type="button" class="mini-chip" id="btn-settings">⚙ 参数</button>
           </div>
           <span class="param-summary mono" id="param-summary">双模型 · 16384 tok · T=0.2</span>
@@ -1000,6 +1021,8 @@
 
   const state = {
     enableThinking: false,
+    useRag: false,
+    ragChunksCount: 0,
     systemPrompt:
       "You are a Principal Infrastructure & AI Infrastructure Engineer specializing in Linux kernel, storage, networking/eBPF/RoCEv2, Kubernetes, GPU clusters, and Go operators. Provide rigorous, concrete, production-ready diagnosis and code.",
     sessions: [], // [{ id, title, updatedAt, turns: [{ id, prompt, opts, targets, responses: { base?, final? } }] }]
@@ -1384,7 +1407,7 @@
       tabBar.innerHTML = `
         <div class="seg-control">
           <button type="button" class="seg-btn active" data-key="final">
-            Infra-LLM v2 <span class="seg-mini" id="seg-mini-${turn.id}-final">…</span>
+            Infra-LLM v3 <span class="seg-mini" id="seg-mini-${turn.id}-final">…</span>
           </button>
           <button type="button" class="seg-btn" data-key="base">
             Base Qwen4 <span class="seg-mini" id="seg-mini-${turn.id}-base">…</span>
@@ -1435,12 +1458,13 @@
         <div class="card-head">
           <div class="card-id">
             <span class="model-dot ${k}"></span>
-            <span class="card-title">${isFinal ? "Infra-LLM v2" : "Base Qwen4-35B"}</span>
-            <span class="score-tag ${k}">${isFinal ? "88.6%" : "67.3%"}</span>
+            <span class="card-title">${isFinal ? "Infra-LLM v3" : "Base Qwen4-35B"}</span>
+            <span class="score-tag ${k}">${isFinal ? "94.0% · RAG 96.5%" : "76.8%"}</span>
           </div>
           <span class="state-chip" id="state-${turn.id}-${k}"></span>
         </div>
         <div class="card-body">
+          <div class="rag-bar" id="rag-${turn.id}-${k}" style="display:none;"></div>
           <details class="think-box" id="think-box-${turn.id}-${k}" style="display:none;">
             <summary><span id="think-label-${turn.id}-${k}">思考过程</span><span>▾</span></summary>
             <div class="think-content" id="think-body-${turn.id}-${k}"></div>
@@ -1522,6 +1546,18 @@
     const thinkBody = $(`think-body-${turnId}-${key}`);
     const errEl = $(`err-${turnId}-${key}`);
     const statsEl = $(`stats-${turnId}-${key}`);
+
+    const ragEl = $(`rag-${turnId}-${key}`);
+    if (ragEl) {
+      if (resp.ragSources && resp.ragSources.length > 0) {
+        ragEl.style.display = "flex";
+        ragEl.innerHTML = resp.ragSources
+          .map((s) => `<span class="rag-chip" title="${escapeHtml(s.title || s.path)}">📚 ${escapeHtml(s.source)}/${escapeHtml(s.path)}</span>`)
+          .join("");
+      } else {
+        ragEl.style.display = "none";
+      }
+    }
 
     if (think || inThink) {
       thinkBox.style.display = "";
@@ -1612,8 +1648,8 @@
     const fOk = f.verify && f.verify.checks.length > 0 ? (f.verify.all_passed ? "✓ 通过" : "✗ 失败") : "—";
     slot.innerHTML = `
       <div class="delta-bar">
-        <span>字数：Base <strong>${baseAns.length}</strong> vs v2 <strong>${finalAns.length}</strong> (${pctStr})</span>
-        <span>代码校验：Base <strong>${bOk}</strong> · v2 <strong style="color:var(--accent);">${fOk}</strong></span>
+        <span>字数：Base <strong>${baseAns.length}</strong> vs v3 <strong>${finalAns.length}</strong> (${pctStr})</span>
+        <span>代码校验：Base <strong>${bOk}</strong> · v3 <strong style="color:var(--accent);">${fOk}</strong></span>
       </div>
     `;
   }
@@ -2021,6 +2057,7 @@
     const targets = mode === "both" ? ["base", "final"] : [mode];
     const opts = {
       enableThinking: state.enableThinking,
+      useRag: state.useRag,
       maxTokens: parseInt($("sel-max-tokens").value, 10),
       thinkingBudget: parseInt($("sel-think-budget").value, 10),
       temperature: parseFloat($("sel-temp").value),
@@ -2059,6 +2096,7 @@
         elapsedS: 0,
         completionTokens: 0,
         reasoningTokens: 0,
+        ragSources: [],
         finishReason: null,
         verify: null,
         error: null,
@@ -2094,14 +2132,19 @@
               target: key,
               messages: messagesByTarget[key],
               enable_thinking: opts.enableThinking,
+              use_rag: opts.useRag,
               max_tokens: opts.maxTokens,
               thinking_budget: opts.thinkingBudget,
               temperature: opts.temperature,
             }),
           });
           if (!createRes.ok) throw new Error(`创建任务失败 HTTP ${createRes.status}`);
-          const { job_id: jobId } = await createRes.json();
-          resp.jobId = jobId;
+          const created = await createRes.json();
+          resp.jobId = created.job_id;
+          resp.ragSources = created.rag_sources || [];
+          if (state.currentSessionId === sess.id && resp.ragSources.length > 0) {
+            updateCardUI(turn.id, key, resp, true);
+          }
           saveSessions(true);
           await attachToJob(sess, turn, key, resp);
         } catch (err) {
@@ -2126,6 +2169,10 @@
       const data = await res.json();
       state.models = data.models || {};
       if (data.default_system_prompt) state.systemPrompt = data.default_system_prompt;
+      if (data.rag && data.rag.enabled) {
+        state.ragChunksCount = data.rag.chunks || 0;
+        $("btn-rag").title = `检索 ${state.ragChunksCount} 条基础设施知识库片段（k8s-in-action / storage-journey / 上游 Bugfix）`;
+      }
       const lines = [];
       ["base", "final"].forEach((k) => {
         const m = state.models[k];
@@ -2140,14 +2187,15 @@
   }
 
   function updateParamSummary() {
-    const modeMap = { both: "双模型", final: "仅 v2", base: "仅 Base" };
+    const modeMap = { both: "双模型", final: "仅 v3", base: "仅 Base" };
     const mode = modeMap[$("sel-mode").value] || "双模型";
     const maxTok = $("sel-max-tokens").value;
     const tb = parseInt($("sel-think-budget").value, 10);
     const thinkPart = state.enableThinking
       ? (tb > 0 ? `思≤${tb}/` : "思∞/")
       : "";
-    $("param-summary").textContent = `${mode} · ${thinkPart}${maxTok} tok · T=${$("sel-temp").value}`;
+    const ragPart = state.useRag ? "RAG · " : "";
+    $("param-summary").textContent = `${mode} · ${ragPart}${thinkPart}${maxTok} tok · T=${$("sel-temp").value}`;
   }
 
   // Event bindings
@@ -2192,6 +2240,12 @@
         preThinkTemp = null;
       }
     }
+    updateParamSummary();
+  });
+  $("btn-rag").addEventListener("click", () => {
+    state.useRag = !state.useRag;
+    $("btn-rag").classList.toggle("active", state.useRag);
+    $("btn-rag").textContent = state.useRag ? "📚 知识库 ON" : "📚 知识库";
     updateParamSummary();
   });
   $("btn-settings").addEventListener("click", (e) => {

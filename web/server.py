@@ -41,8 +41,14 @@ try:
 except Exception:  # pragma: no cover
     yaml = None
 
+try:
+    from rag import InfraBM25Index  # type: ignore
+except Exception:  # pragma: no cover
+    InfraBM25Index = None
+
 PORT = int(os.environ.get("PORT", "8080"))
 STATIC_DIR = Path(os.environ.get("STATIC_DIR", str(Path(__file__).resolve().parent / "static")))
+RAG_CHUNKS_PATH = os.environ.get("RAG_CHUNKS_PATH", "/app/rag/rag_chunks.jsonl")
 UPSTREAM_TIMEOUT = int(os.environ.get("UPSTREAM_TIMEOUT", "600"))
 MODEL_MAX_LEN = int(os.environ.get("MODEL_MAX_LEN", "32768"))
 DEFAULT_MAX_TOKENS = int(os.environ.get("DEFAULT_MAX_TOKENS", "16384"))
@@ -90,9 +96,9 @@ TARGETS: dict[str, dict[str, Any]] = {
     },
     "final": {
         "id": "final",
-        "name": "Infra-LLM v2 (Final)",
-        "short_name": "Infra-LLM v2",
-        "badge": "Dual-Mode RFT + RLVR-DPO",
+        "name": "Infra-LLM v3 (Final)",
+        "short_name": "Infra-LLM v3",
+        "badge": "Domain CPT + Dual-Mode RFT",
         "api_url": os.environ.get(
             "FINAL_API_URL", "http://qwen4-35b-a3b-eval.infra-llm.svc.cluster.local:8000"
         ).rstrip("/"),
@@ -101,15 +107,18 @@ TARGETS: dict[str, dict[str, Any]] = {
         "extra_header": os.environ.get("FINAL_EXTRA_HEADER", ""),
         "engine": os.environ.get("FINAL_ENGINE", "auto"),
         "metrics": {
-            "overall": 88.6,
-            "checklist": 91.0,
-            "exec_pass": "27/32 (84.4%)",
-            "avg_chars": 6016,
+            "overall": 94.0,
+            "overall_rag": 96.5,
+            "v2_extra40": 82.83,
+            "v2_extra40_rag": 88.7,
+            "combined_80": 88.41,
+            "combined_80_rag": 92.6,
+            "exec_pass": "63/66 (95.5%) · RAG 65/66 (98.5%)",
             "domains": {
-                "ai_infra": 82.0,
-                "linux_ebpf": 88.4,
-                "k8s_ops": 91.2,
-                "infra_dev": 92.8,
+                "ai_infra": 87.2,
+                "linux_ebpf": 96.4,
+                "k8s_ops": 92.4,
+                "infra_dev": 100.0,
             },
         },
     },
@@ -549,6 +558,7 @@ class StreamJob:
     completion_tokens: int = 0
     reasoning_tokens: int = 0
     finish_reason: str | None = None
+    rag_sources: list[dict[str, Any]] = field(default_factory=list)
     chunks: list[str] = field(default_factory=list)
     verify: dict[str, Any] | None = None
     error: str | None = None
@@ -606,9 +616,39 @@ class JobStore:
         max_tokens: int,
         temperature: float,
         thinking_budget: int | None = None,
+        use_rag: bool = False,
     ) -> StreamJob:
         job_id = uuid.uuid4().hex[:16]
-        eff_max = _clamp_max_tokens(messages, max_tokens)
+        rag_sources: list[dict[str, Any]] = []
+        aug_messages = [dict(m) for m in messages]
+        if use_rag and RAG_INDEX is not None and RAG_INDEX.loaded:
+            last_user = ""
+            for m in reversed(aug_messages):
+                if m.get("role") == "user":
+                    last_user = str(m.get("content") or "")
+                    break
+            hits = RAG_INDEX.search(last_user, top_k=4, max_chars_total=5200)
+            if hits:
+                rag_sources = [
+                    {
+                        "source": h["source"],
+                        "path": h["path"],
+                        "domain": h["domain"],
+                        "title": h["title"],
+                        "score": h["score"],
+                    }
+                    for h in hits
+                ]
+                ctx = RAG_INDEX.format_context(hits)
+                if aug_messages and aug_messages[0].get("role") == "system":
+                    aug_messages[0] = {
+                        "role": "system",
+                        "content": str(aug_messages[0].get("content", "")) + "\n\n" + ctx,
+                    }
+                else:
+                    aug_messages.insert(0, {"role": "system", "content": DEFAULT_SYSTEM_PROMPT + "\n\n" + ctx})
+
+        eff_max = _clamp_max_tokens(aug_messages, max_tokens)
         eff_budget: int | None = None
         if enable_thinking and thinking_budget and thinking_budget > 0:
             # Strictly reserve at least 50% of effective_max_tokens for the final answer
@@ -618,13 +658,14 @@ class JobStore:
             target=target,
             effective_max_tokens=eff_max,
             effective_thinking_budget=eff_budget,
+            rag_sources=rag_sources,
         )
         with self._lock:
             self._prune_locked()
             self._jobs[job_id] = job
         thread = threading.Thread(
             target=self._run_job,
-            args=(job, messages, enable_thinking, eff_max, temperature, eff_budget),
+            args=(job, aug_messages, enable_thinking, eff_max, temperature, eff_budget),
             daemon=True,
         )
         thread.start()
@@ -811,6 +852,7 @@ class JobStore:
 
 
 JOBS = JobStore()
+RAG_INDEX = InfraBM25Index(RAG_CHUNKS_PATH) if (InfraBM25Index is not None and Path(RAG_CHUNKS_PATH).is_file()) else None
 
 
 class ArenaHandler(BaseHTTPRequestHandler):
@@ -939,6 +981,10 @@ class ArenaHandler(BaseHTTPRequestHandler):
                     "models": models,
                     "presets": PRESETS,
                     "default_system_prompt": DEFAULT_SYSTEM_PROMPT,
+                    "rag": {
+                        "enabled": bool(RAG_INDEX is not None and RAG_INDEX.loaded),
+                        "chunks": len(RAG_INDEX.docs) if (RAG_INDEX is not None and RAG_INDEX.loaded) else 0,
+                    },
                     "benchmark": {
                         "name": "InfraBench v1",
                         "tasks": 40,
@@ -986,6 +1032,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
                     "reasoning_tokens": job.reasoning_tokens,
                     "effective_max_tokens": job.effective_max_tokens,
                     "effective_thinking_budget": job.effective_thinking_budget,
+                    "rag_sources": job.rag_sources,
                     "finish_reason": job.finish_reason,
                     "verify": job.verify,
                     "error": job.error,
@@ -1051,7 +1098,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
 
     def _parse_chat_request(
         self,
-    ) -> tuple[str, list[dict[str, Any]], bool, int, float, int | None] | None:
+    ) -> tuple[str, list[dict[str, Any]], bool, int, float, int | None, bool] | None:
         try:
             body = self._read_json_body()
         except Exception as exc:
@@ -1075,7 +1122,8 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 tb_val = int(raw_tb)
                 if tb_val > 0:
                     thinking_budget = max(512, min(tb_val, 16384))
-        return target, messages, enable_thinking, max_tokens, temperature, thinking_budget
+        use_rag = bool(body.get("use_rag", False))
+        return target, messages, enable_thinking, max_tokens, temperature, thinking_budget, use_rag
 
     def _handle_create_job(self) -> None:
         parsed = self._parse_chat_request()
@@ -1088,6 +1136,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 "target": job.target,
                 "effective_max_tokens": job.effective_max_tokens,
                 "effective_thinking_budget": job.effective_thinking_budget,
+                "rag_sources": job.rag_sources,
             },
             status=201,
         )

@@ -1,0 +1,222 @@
+# Infra-LLM v3 Pipeline (Single-node 8×RTX 5090): Domain Mid-Training (CPT) + Scaled Dual-Mode Grounded RFT
+# Injects deep first-hand infrastructure knowledge across all 10 domains (Linux, K8s Core/Operators,
+# Networking/CNI/RDMA, Storage/GPFS/3FS/Ceph/CSI, AI Infra/Kueue/Volcano, GPU SRE, Distributed Training,
+# LLM Inference/vLLM/llm-d/GAIE, Agent Infra/Sandbox/DevBox/NRI, HPC/Slurm/soperator/MPI) via two stages:
+#   Stage A (Domain Mid-Training / CPT): `swift pt` over 2,161 sanitized chunks (~2.92M tokens) from
+#            `k8s-in-action`, `k8s-journey`, `storage-journey`, K8s AI platform Go Operators/docs,
+#            and 311 upstream resolved Bugfix PRs/Issues (`lora_rank=128`, `alpha=256`, 2 epochs, FSDP2)
+#            -> CPU merge to `/checkpoints/infra-llm-v3/stage-a-cpt-merged`
+#   Stage B (Scaled Dual-Mode Grounded RFT): `swift sft` over 1,500 verified dual-mode trajectories
+#            (500 new 10-domain grounded trajectories × 2 modes + 558 verified v2 replay, incl. 110
+#            4-turn SRE investigations & 75 anti-hallucination defenses, `lora_rank=64`, 2 epochs, FSDP2)
+#            -> CPU merge to `/checkpoints/infra-llm-v3/stage-b-merged` (ready for vLLM TP=4 RLVR Stage C!)
+apiVersion: training.scclabs.dev/v1alpha1
+kind: TrainTask
+metadata:
+  name: infra-llm-v3-cpt-rft-8gpu
+  namespace: infra-llm
+  labels:
+    kueue.x-k8s.io/queue-name: ondemand
+spec:
+  description: "Infra-LLM v3 (8x RTX 5090): Stage A Domain CPT (2.92M tok) + Stage B Dual-Mode RFT (1500 verified)"
+  image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+  podAnnotations:
+    modelhub.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
+    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v5","mountPath":"/datasets/infra-cot-sft"}]'
+  volumes:
+    - name: checkpoints
+      mountPath: /checkpoints
+      persistentVolumeClaim:
+        claimName: infra-llm-checkpoints
+  checkpoint:
+    dir: /checkpoints/infra-llm-v3
+  env:
+    - name: NGRAM_EMBEDDING_CPU_OFFLOAD
+      value: "1"
+    - name: PYTORCH_CUDA_ALLOC_CONF
+      value: "expandable_segments:True"
+    - name: TOKENIZERS_PARALLELISM
+      value: "false"
+    - name: HF_HUB_OFFLINE
+      value: "1"
+    - name: TRANSFORMERS_OFFLINE
+      value: "1"
+    - name: PYTHONPATH
+      value: "/checkpoints/pycompat"
+    - name: MODELSCOPE_CACHE
+      value: "/dev/shm/modelscope"
+    - name: HF_DATASETS_CACHE
+      value: "/dev/shm/hf_datasets"
+    - name: PYTHONUNBUFFERED
+      value: "1"
+  debug:
+    retainOnFailureSeconds: 1800
+  faultTolerance:
+    autoRestart: true
+    maxRestarts: 2
+    maxRuntimeSeconds: 86400
+  roles:
+    - name: worker
+      replicas: 1
+      podLabels:
+        workspace.scclabs.dev/instance-type: gpu-5090-8x
+      resources:
+        cpu: "88"
+        memory: 900Gi
+        nvidia.com/gpu: "8"
+      script: |
+        set -euo pipefail
+        nvidia-smi -L
+        wc -l /datasets/infra-cot-sft/cpt_v3_pt.jsonl /datasets/infra-cot-sft/train_v3_dualmode.jsonl /datasets/infra-cot-sft/val_v3_dualmode.jsonl
+        mkdir -p "${CHECKPOINT_DIR}/stage-a-cpt" "${CHECKPOINT_DIR}/stage-b-rft" /dev/shm/modelscope /dev/shm/hf_datasets
+        # Pre-stage Qwen4 39 GiB PLE ngram_embedding mmap cache into RAM-backed /dev/shm
+        # (eliminates GPFS mmfslinux cxiWaitEventWait random 4KB page-fault storms across 8 ranks!)
+        PLE_HASH="2aa14f0ba08f9dac6f0737958dfccffa297d9034e9d818b0abe548f1be3b262c"
+        if [ -f "/checkpoints/.cache/modelscope/ms_swift/ple/${PLE_HASH}/ple_ngram_embedding.safetensors" ] && \
+           [ ! -f "/dev/shm/modelscope/ms_swift/ple/${PLE_HASH}/ple_ngram_embedding.safetensors" ]; then
+          echo "Pre-staging 39 GiB PLE ngram_embedding cache into tmpfs /dev/shm..."
+          mkdir -p "/dev/shm/modelscope/ms_swift/ple/${PLE_HASH}"
+          cp "/checkpoints/.cache/modelscope/ms_swift/ple/${PLE_HASH}/ple_ngram_embedding.safetensors" \
+             "/dev/shm/modelscope/ms_swift/ple/${PLE_HASH}/ple_ngram_embedding.safetensors"
+        fi
+
+        if [ ! -f "${CHECKPOINT_DIR}/stage-a-cpt-merged/model.safetensors.index.json" ]; then
+          echo "=== Stage A: Domain Mid-Training / CPT (2,161 chunks, ~2.92M tokens, r=128, 2 epochs) ==="
+          NPROC_PER_NODE=8 \
+          swift pt \
+            --model /models/qwen4-35b-a3b \
+            --model_type qwen4_moe \
+            --tuner_type lora \
+            --torch_dtype bfloat16 \
+            --experts_impl grouped_mm \
+            --freeze_vit true \
+            --freeze_aligner true \
+            --dataset /datasets/infra-cot-sft/cpt_v3_pt.jsonl \
+            --num_train_epochs 2 \
+            --per_device_train_batch_size 1 \
+            --gradient_accumulation_steps 4 \
+            --learning_rate 8e-5 \
+            --lr_scheduler_type cosine \
+            --warmup_ratio 0.06 \
+            --weight_decay 0.01 \
+            --max_length 4096 \
+            --lora_rank 128 \
+            --lora_alpha 256 \
+            --lora_dropout 0.05 \
+            --target_modules all-linear \
+            --group_by_length true \
+            --attn_impl sdpa \
+            --fsdp /checkpoints/pycompat/fsdp2_full_sd.json \
+            --save_only_model true \
+            --save_steps 50 \
+            --save_total_limit 2 \
+            --logging_steps 1 \
+            --output_dir "${CHECKPOINT_DIR}/stage-a-cpt" \
+            --seed 42
+
+          STAGE_A_CKPT=$(python3 - <<'PY'
+        import glob, os
+        ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "stage-a-cpt", "v*-*", "checkpoint-*")), key=os.path.getmtime)
+        ckpts = [c for c in ckpts if os.path.exists(os.path.join(c, "adapter_model.safetensors"))]
+        print(ckpts[-1])
+        PY
+          )
+          echo "Merging Stage A CPT adapter: ${STAGE_A_CKPT} -> ${CHECKPOINT_DIR}/stage-a-cpt-merged"
+          rm -rf "${CHECKPOINT_DIR}/stage-a-cpt-merged"
+          NGRAM_EMBEDDING_CPU_OFFLOAD=0 \
+          swift export \
+            --model /models/qwen4-35b-a3b \
+            --model_type qwen4_moe \
+            --adapters "${STAGE_A_CKPT}" \
+            --merge_lora true \
+            --device_map cpu \
+            --output_dir "${CHECKPOINT_DIR}/stage-a-cpt-merged"
+          for f in /models/qwen4-35b-a3b/*.py /models/qwen4-35b-a3b/tiktoken.model; do
+            [ -e "$f" ] && cp -n "$f" "${CHECKPOINT_DIR}/stage-a-cpt-merged/" || true
+          done
+          if [ -d /models/qwen4-35b-a3b/tokenizer-compat ] && [ ! -d "${CHECKPOINT_DIR}/stage-a-cpt-merged/tokenizer-compat" ]; then
+            cp -r /models/qwen4-35b-a3b/tokenizer-compat "${CHECKPOINT_DIR}/stage-a-cpt-merged/"
+          fi
+          python3 - <<'PY'
+        import json, os
+        idx = json.load(open(os.path.join(os.environ["CHECKPOINT_DIR"], "stage-a-cpt-merged", "model.safetensors.index.json")))
+        wm = idx["weight_map"]
+        ngram = [k for k in wm if "ngram_embedding" in k]
+        print(f"Stage A CPT merged verified: {len(wm)} keys, ngram keys={len(ngram)}")
+        assert ngram, "ERROR: ngram_embedding missing after Stage A merge!"
+        PY
+        else
+          echo "=== Stage A CPT merged checkpoint already present; resuming directly at Stage B ==="
+        fi
+
+        echo "=== Stage B: Scaled Dual-Mode Grounded RFT (1,500 train / 100 val, r=64, 2 epochs) ==="
+        rm -rf /dev/shm/modelscope/ms_swift/ple/* || true
+        NPROC_PER_NODE=8 \
+        swift sft \
+          --model "${CHECKPOINT_DIR}/stage-a-cpt-merged" \
+          --model_type qwen4_moe \
+          --tuner_type lora \
+          --torch_dtype bfloat16 \
+          --experts_impl grouped_mm \
+          --freeze_vit true \
+          --freeze_aligner true \
+          --dataset /datasets/infra-cot-sft/train_v3_dualmode.jsonl \
+          --val_dataset /datasets/infra-cot-sft/val_v3_dualmode.jsonl \
+          --num_train_epochs 2 \
+          --per_device_train_batch_size 1 \
+          --per_device_eval_batch_size 1 \
+          --gradient_accumulation_steps 2 \
+          --learning_rate 1.0e-4 \
+          --lr_scheduler_type cosine \
+          --warmup_ratio 0.08 \
+          --weight_decay 0.01 \
+          --max_length 8192 \
+          --lora_rank 64 \
+          --lora_alpha 128 \
+          --lora_dropout 0.05 \
+          --target_modules all-linear \
+          --group_by_length true \
+          --attn_impl sdpa \
+          --fsdp /checkpoints/pycompat/fsdp2_full_sd.json \
+          --save_only_model true \
+          --eval_steps 30 \
+          --save_steps 60 \
+          --save_total_limit 3 \
+          --logging_steps 1 \
+          --output_dir "${CHECKPOINT_DIR}/stage-b-rft" \
+          --seed 42
+
+        STAGE_B_CKPT=$(python3 - <<'PY'
+        import glob, os
+        ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "stage-b-rft", "v*-*", "checkpoint-*")), key=os.path.getmtime)
+        ckpts = [c for c in ckpts if os.path.exists(os.path.join(c, "adapter_model.safetensors"))]
+        print(ckpts[-1])
+        PY
+        )
+        echo "Merging Stage B RFT adapter: ${STAGE_B_CKPT} -> ${CHECKPOINT_DIR}/stage-b-merged"
+        rm -rf "${CHECKPOINT_DIR}/stage-b-merged"
+        NGRAM_EMBEDDING_CPU_OFFLOAD=0 \
+        swift export \
+          --model "${CHECKPOINT_DIR}/stage-a-cpt-merged" \
+          --model_type qwen4_moe \
+          --adapters "${STAGE_B_CKPT}" \
+          --merge_lora true \
+          --device_map cpu \
+          --output_dir "${CHECKPOINT_DIR}/stage-b-merged"
+        for f in /models/qwen4-35b-a3b/*.py /models/qwen4-35b-a3b/tiktoken.model; do
+          [ -e "$f" ] && cp -n "$f" "${CHECKPOINT_DIR}/stage-b-merged/" || true
+        done
+        if [ -d /models/qwen4-35b-a3b/tokenizer-compat ] && [ ! -d "${CHECKPOINT_DIR}/stage-b-merged/tokenizer-compat" ]; then
+          cp -r /models/qwen4-35b-a3b/tokenizer-compat "${CHECKPOINT_DIR}/stage-b-merged/"
+        fi
+        python3 - <<'PY'
+        import json, os
+        idx = json.load(open(os.path.join(os.environ["CHECKPOINT_DIR"], "stage-b-merged", "model.safetensors.index.json")))
+        wm = idx["weight_map"]
+        ngram = [k for k in wm if "ngram_embedding" in k]
+        print(f"Stage B RFT merged verified: {len(wm)} keys, ngram keys={len(ngram)}")
+        assert ngram, "ERROR: ngram_embedding missing after Stage B merge!"
+        PY
+        # Reclaim intermediate stage-a-cpt-merged 105 GiB weights after Stage B integrity check
+        rm -rf "${CHECKPOINT_DIR}/stage-a-cpt-merged"
+        ls -lh "${CHECKPOINT_DIR}/stage-b-merged"

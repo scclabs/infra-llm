@@ -1,0 +1,41 @@
+{
+  "docs": 1234,
+  "cpt_chunks": 2161,
+  "rag_chunks": 3419,
+  "total_chars": 6496270,
+  "est_tokens": 2923321,
+  "domain_chars": {
+    "ai_infra": 1532888,
+    "agent_infra": 1278178,
+    "storage": 1188898,
+    "k8s_core": 687578,
+    "inference": 552125,
+    "training": 405482,
+    "linux_os": 271949,
+    "gpu_sre": 265049,
+    "network": 235747,
+    "hpc": 78376
+  },
+  "top_sources": {
+    "k8s-in-action": 667,
+    "platform/workspace": 186,
+    "storage-journey": 163,
+    "platform/devbox": 161,
+    "k8s-journey": 119,
+    "platform/docker-nri": 86,
+    "platform/training": 72,
+    "platform/modelhub": 69,
+    "kubernetes/kubernetes": 68,
+    "platform/infersvc": 58,
+    "platform/nodehealth": 51,
+    "platform/observability": 48,
+    "platform/datadock": 45,
+    "platform/imgbuild": 40,
+    "platform/loop-csi": 35,
+    "platform/resview-nri": 29,
+    "kubernetes-sigs/gateway-api-inference-extension": 25,
+    "vllm-project/vllm": 25,
+    "kubernetes-sigs/kueue": 24,
+    "cilium/cilium": 23
+  }
+}

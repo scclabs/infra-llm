@@ -16,6 +16,9 @@ venv/
 *.arrow
 *.jsonl.zst
 data/processed/*.jsonl
+data/v3/*.jsonl
+data/v3/packaged/*.jsonl
+eval/results/*.progress.jsonl
 eval/results/blind_prompts_*.json
 checkpoints/
 outputs/

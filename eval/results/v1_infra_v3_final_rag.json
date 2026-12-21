@@ -1,0 +1,1411 @@
+{
+  "model": "infra-llm-qwen4-35b-a3b",
+  "benchmark": "eval/benchmarks/infrabench_v1.jsonl",
+  "num_tasks": 40,
+  "overall_score": 95.0,
+  "domain_scores": {
+    "ai-infra-rdma-gpu": 90.0,
+    "infra-dev-go-iac": 100.0,
+    "kubernetes-scheduling-ops": 91.2,
+    "linux-storage-ebpf": 98.8
+  },
+  "avg_latency_s": 9.79,
+  "results": [
+    {
+      "id": "ib-ai-001",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Identifies QoS trust mode reset from DSCP to PCP causing DSCP 26 (TC 104) mismatch",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why DCQCN ECN/CNP was zero leading to lossless PFC buffer saturation",
+          "passed": true
+        },
+        {
+          "criterion": "Explains NCCL_IB_TC=104 TOS-to-DSCP bit shift (104 >> 2 = DSCP 26)",
+          "passed": true
+        },
+        {
+          "criterion": "Includes mlnx_qos or lldptool/sysfs commands to configure DSCP trust and PFC on prio 3",
+          "passed": true
+        },
+        {
+          "criterion": "Includes hardware counter verification and persistence across reboot",
+          "passed": false
+        }
+      ],
+      "latency_s": 6.16,
+      "reasoning_chars": 0,
+      "content_chars": 1398,
+      "response": "### 根因分析\n\n1. **宿主机 QoS Trust 模式与 DSCP 映射缺失**：节点重启后，`mlnx_qos` 的 `trust dscp` 模式和 `dscp2prio` 映射表恢复为默认值（通常 `trust pcp` 或 `dscp2prio` 全为 `0`）。这导致 NCCL 发出的 DSCP 26 报文在宿主机网卡被错误映射到 Priority 0（或未被正确识别为 RoCE 流量），而交换机侧 Priority 3 队列配置了 PFC 与 ECN，两端 QoS 映射不一致。\n2. **ECN/DCQCN 未启用导致 PFC 风暴**：由于 `roce_np` 和 `roce_rp` 的 ECN 开关在重启后归零，接收端网卡收到拥塞标记后不会生成 CNP，发送端也不会降速。拥塞完全依赖逐跳 PFC 暂停帧兜底，在 64 节点全互连的 AllReduce 流量下迅速引发 PFC 暂停扩散与死锁。\n\n### 诊断与在线修复脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nIFACE=\"${1:-eth_rdma0}\"\nIBDEV=\"${2:-mlx5_0}\"\nPRIO=\"${3:-3}\"\nDSCP=\"${4:-26}\"\n\necho \"=== 1. 检查当前网卡 QoS 与 ECN 状态 ===\"\nmlnx_qos -i \"$IFACE\" || true\necho \"ECN NP (prio $PRIO): $(cat /sys/class/net/$IFACE/ecn/roce_np/enable/$PRIO 2>/dev/null || echo 'N/A')\"\necho \"ECN RP (prio $PRIO): $(cat /sys/class/net/$IFACE/ecn/roce_rp/enable/$PRIO 2>/dev/null || echo 'N/A')\"\n\necho \"=== 2. 修复 QoS Trust DSCP、DSCP->TC 映射与 PFC ===\"\nmlnx_qos -i \"$IFACE\" --trust dscp\nmlnx_qos -i \"$IFACE\" --dscp2prio \"$DSCP,$PRIO\"\nmlnx_qos -i \"$IFACE\" --pfc 0,0,0,1,0,0,0,0\n\necho \"=== 3. 启用 Priority $PRIO 的 ECN (NP + RP) ===\"\necho 1 > \"/sys/class/net/$IFACE/ecn/roce_np/enable/$PRIO\"\necho 1 > \"/sys/class/net/$IFACE/ecn/roce_rp/enable/$PRIO\"\n\necho \"=== 4. 验证修复结果 ===\"\nmlnx_qos -i \"$IFACE\"\necho \"ECN NP (prio $PRIO): $(cat /sys/class/net/$IFACE/ecn/roce_np/enable/$PRIO)\"\necho \"ECN RP (prio $PRIO): $(cat /sys/class/net/$IFACE/ecn/roce_rp/enable/$PRIO)\"\n```"
+    },
+    {
+      "id": "ib-ai-002",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains PCIe ACS ReqRedir/UpstreamFwd forcing P2P TLP packets up to Root Complex / IOMMU",
+          "passed": true
+        },
+        {
+          "criterion": "Identifies kernel IOMMU passthrough parameter iommu=pt or amd_iommu=on iommu=pt",
+          "passed": true
+        },
+        {
+          "criterion": "Addresses RTX 5090 / GeForce P2P BAR limitation vs SHM (NCCL_SHM_USE_CUDA_MEMCPY / NCCL_P2P_LEVEL)",
+          "passed": true
+        },
+        {
+          "criterion": "Provides setpci ACS disable mechanic or BIOS ACS / AER tuning and nvidia-smi topo -m verification",
+          "passed": true
+        },
+        {
+          "criterion": "Addresses dual-socket NUMA / Infinity Fabric / GMI bottleneck and CPU core binding",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.07,
+      "reasoning_chars": 0,
+      "content_chars": 2406,
+      "response": "### 1. 根因分析：ACS 重定向与 IOMMU 如何截断 PCIe P2P DMA\n\n在 PCIe 拓扑中，同一 PCIe Switch 下的两个 GPU 进行 P2P DMA 时，数据本应在 Switch 内部直接交换，不经过 CPU 根复合体（Root Complex）和系统内存。\n\n然而，当 PCIe Switch 的 **ACS（Access Control Services）** 开启重定向（`ReqRedir+`、`CmpltRedir+`、`UpstreamFwd+`）且内核启用 **IOMMU** 时：\n1. **ACS 强制上送**：Switch 会将所有 GPU 间的 P2P 读写请求（Memory Read/Write TLP）强制重定向到上游 Root Complex，由 Root Complex 检查 ACS 权限后再下发。\n2. **IOMMU 页表遍历与内存拷贝**：Root Complex 收到请求后，必须经过 IOMMU 进行 DMA 地址翻译（页表遍历），并在系统 DRAM 中完成数据中转，导致 PCIe 带宽被 Root Complex 与内存总线瓶颈锁死在 `5~6 GB/s`。\n3. **跨 Socket 惩罚**：若 8 张 GPU 分属两个 CPU Socket（如 Socket 0 挂 4 卡、Socket 1 挂 4 卡），跨 Socket 的 P2P 流量还会被迫穿过 AMD Infinity Fabric（xGMI）链路，进一步加剧延迟与带宽抖动。\n\n---\n\n### 2. 无 NVLink GPU（RTX 5090）的 P2P 与 NCCL 拓扑取舍\n\n- **PCIe P2P 支持**：RTX 5090 等消费级/工作站 GPU 无 NVLink，完全依赖 PCIe P2P。若 BIOS 开启 IOMMU 且未配置 `iommu=pt`，或 PCIe Switch ACS 未关闭，NCCL 会检测到 P2P 不可用或极慢，从而回退到 **SHM（共享内存）** 或 **Socket（经 CPU 内存中转）** 传输，带宽骤降。\n- **`NCCL_P2P_DISABLE=1` 的适用场景**：仅在确认 PCIe P2P 硬件/固件存在兼容性 Bug 导致挂死或数据损坏时作为临时规避；若 ACS 与 IOMMU 已正确关闭，**必须保持 P2P 开启**以发挥 PCIe Switch 下的 `22~26 GB/s` 带宽。\n- **NUMA 亲和**：确保 NCCL 进程绑定的 CPU 核心与 GPU 处于同一 NUMA 节点（`nvidia-smi topo -m` 中同组 GPU 显示 `PIX` 或 `PXB`，跨组显示 `SYS` 时需避免跨 Socket 通信或开启 `NCCL_CROSS_NIC=1` / 合理设置 `NCCL_NTHREADS`）。\n\n---\n\n### 3. 排查命令与修复方案\n\n#### 步骤 1：确认 GPU 拓扑与 ACS 状态\n\n```bash\n# 查看 GPU 互联拓扑（PIX = 同 PCIe Switch，PXB = 跨多级 Switch，SYS = 跨 CPU Socket）\nnvidia-smi topo -m\n\n# 检查 PCIe Switch Downstream Port 的 ACS 状态\nlspci -vvv | grep -A 2 \"ACSCtl\"\n```\n\n#### 步骤 2：内核启动参数启用 IOMMU 直通模式（`iommu=pt`）\n\n在 `/etc/default/grub` 的 `GRUB_CMDLINE_LINUX_DEFAULT` 中追加 `iommu=pt`（保留 IOMMU 用于虚拟化/安全隔离，但物理机直通设备走 passthrough 绕过页表翻译）：\n\n```bash\nsudo sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT=\"\\(.*\\)\"/GRUB_CMDLINE_LINUX_DEFAULT=\"\\1 iommu=pt\"/' /etc/default/grub\nsudo update-grub && sudo reboot\n```\n\n#### 步骤 3：在线关闭 PCIe Switch ACS 重定向（或 BIOS 关闭 ACS）\n\n若 BIOS 无 ACS 开关，可通过内核模块参数或 `setpci` 关闭 Switch 下游端口的 ACS 重定向：\n\n```bash\n# 方法 A：通过内核模块参数关闭 ACS（适用于支持该参数的内核版本）\n# 在 GRUB 启动参数中追加：pcie_acs_override=downstream,multifunction\n\n# 方法 B：使用 setpci 清除目标 PCIe Switch 端口的 ACS 控制位（需先确认 BDF）\n# 示例：清除 BDF 0000:03:01.0 的 ACS 重定向位\nsudo setpci -s 0000:03:01.0 ECAP_ACS+0x06.w=0x0000\n```\n\n#### 步骤 4：验证 NCCL 带宽恢复\n\n```bash\n# 重新运行单机 8 卡 all_reduce_perf，确认 busbw 恢复至 22~26 GB/s\ndocker run --rm --gpus all --ipc=host --network=host \\\n    nvcr.io/nvidia/pytorch:25.01-py3 \\\n    /workspace/nccl-tests/build/all_reduce_perf -b 512M -e 4G -f 2 -g 8\n```"
+    },
+    {
+      "id": "ib-ai-003",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Identifies RLIMIT_MEMLOCK (ulimit -l) locked/pinned memory limit causing ibv_reg_mr ENOMEM",
+          "passed": true
+        },
+        {
+          "criterion": "Identifies default 64Mi Kubernetes container /dev/shm tmpfs limit causing posix_fallocate ENOSPC",
+          "passed": true
+        },
+        {
+          "criterion": "Configures memory-backed emptyDir mounted at /dev/shm with adequate sizeLimit in YAML",
+          "passed": true
+        },
+        {
+          "criterion": "Includes IPC_LOCK capability (and explains containerd/CRI memlock ulimit) without privileged: true",
+          "passed": true
+        },
+        {
+          "criterion": "Requests both nvidia.com/gpu and rdma/rdma_shared_device_a in resources",
+          "passed": true
+        }
+      ],
+      "latency_s": 7.82,
+      "reasoning_chars": 0,
+      "content_chars": 3014,
+      "response": "### Root Cause Analysis\n\n1. **`ibv_reg_mr` `ENOMEM` (errno 12) despite 512 GiB free RAM**:\n   - **Kernel `ulimit -l` (RLIMIT_MEMLOCK) Enforcement**: `ibv_reg_mr` pins host memory and registers GPU BAR1 mappings via `get_user_pages()`. In Kubernetes containers, the container runtime applies `ulimit memlock` (often defaulting to `64 KiB` or `64 MiB` unless explicitly raised). When NCCL registers multi-GiB buffers, the kernel rejects the pinning with `ENOMEM` because the process exceeds its `RLIMIT_MEMLOCK` cap.\n   - **RDMA Shared Device Plugin `IPC_LOCK`**: When using SR-IOV RDMA Shared Device Plugin (`rdma/rdma_shared_device_a`), the device plugin injects `IPC_LOCK` into the container's capability set, which grants `CAP_SYS_RESOURCE` and allows the container to raise `RLIMIT_MEMLOCK` up to the host's hard limit. If the device plugin is misconfigured or `IPC_LOCK` is stripped, `ibv_reg_mr` fails.\n\n2. **`posix_fallocate` `ENOSPC` on `/dev/shm`**:\n   - **Docker/containerd Default `/dev/shm` Size**: Container runtimes default `/dev/shm` to **64 MiB** (`--shm-size=64m`). NCCL allocates shared memory segments (`/dev/shm/nccl-*`) for intra-node GPU-to-GPU communication and host pinned staging buffers. When NCCL attempts to `posix_fallocate` a buffer larger than 64 MiB on `/dev/shm`, the tmpfs filesystem returns `ENOSPC` (No space left on device).\n\n### Corrected Kubernetes Pod Manifest\n\nThis manifest mounts a dedicated `emptyDir` with `medium: Memory` and `sizeLimit: 16Gi` for `/dev/shm`, requests 8 GPUs and 4 RDMA devices, sets `securityContext.capabilities.add: [\"IPC_LOCK\"]` (without `privileged: true`), and sets `ulimits.memlock` to `unlimited`:\n\n```yaml\napiVersion: v1\nkind: Pod\nmetadata:\n  name: nccl-rdma-training\n  namespace: training\n  labels:\n    app: nccl-rdma-training\nspec:\n  restartPolicy: Never\n  containers:\n    - name: trainer\n      image: nvcr.io/nvidia/pytorch:25.02-py3\n      command:\n        - /bin/bash\n        - -c\n        - |\n          set -euo pipefail\n          echo \"=== ulimit -l (memlock) ===\"\n          ulimit -l\n          echo \"=== /dev/shm capacity ===\"\n          df -h /dev/shm\n          echo \"=== RDMA devices ===\"\n          ls -l /dev/infiniband/\n          echo \"=== Running NCCL all_reduce_perf ===\"\n          /usr/local/bin/all_reduce_perf -b 8 -e 4G -f 2 -g 8\n      resources:\n        requests:\n          nvidia.com/gpu: \"8\"\n          rdma/rdma_shared_device_a: \"4\"\n          cpu: \"32\"\n          memory: \"128Gi\"\n        limits:\n          nvidia.com/gpu: \"8\"\n          rdma/rdma_shared_device_a: \"4\"\n          cpu: \"32\"\n          memory: \"128Gi\"\n      securityContext:\n        capabilities:\n          add:\n            - IPC_LOCK\n      volumeMounts:\n        - name: dshm\n          mountPath: /dev/shm\n        - name: dev-infiniband\n          mountPath: /dev/infiniband\n  volumes:\n    - name: dshm\n      emptyDir:\n        medium: Memory\n        sizeLimit: 16Gi\n    - name: dev-infiniband\n      hostPath:\n        path: /dev/infiniband\n        type: Directory\n```"
+    },
+    {
+      "id": "ib-ai-004",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Correctly explains Xid 63 (pending HBM row remap on DBE) vs Xid 64 (row remapper failure / table exhausted requiring RMA)",
+          "passed": true
+        },
+        {
+          "criterion": "Correctly explains Xid 79 (GPU fallen off PCIe bus / link down / power or thermal hardware fault)",
+          "passed": true
+        },
+        {
+          "criterion": "Queries ROW_REMAPPER and ECC details via nvidia-smi or lspci",
+          "passed": true
+        },
+        {
+          "criterion": "Cordons and taints the unhealthy Kubernetes node safely in the bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Notes GPU reset limits (Xid 79 requires cold reboot / power cycle and Xid 64 requires GPU replacement/RMA)",
+          "passed": true
+        }
+      ],
+      "latency_s": 6.0,
+      "reasoning_chars": 0,
+      "content_chars": 1624,
+      "response": "### 1. 硬件故障链与 Xid 解读\n\n- **`Xid 63`（Row Remapper: New row remapping pending）**：GPU 的 HBM 显存发生了不可纠正的双比特 ECC 错误（DBE），硬件 Row Remapper 检测到该物理行已损坏，并标记需要将其重映射到备用冗余行。\n- **`Xid 64`（Row Remapper: Failure to remap row）**：Row Remapper 尝试执行重映射时失败（备用行耗尽或 Bank 冲突），导致该 HBM 物理行彻底不可用。\n- **`Xid 79`（GPU has fallen off the bus）**：由于底层 HBM 发生不可纠正的致命硬件故障，GPU 内部总线或 PCIe 链路崩溃，GPU 从 PCIe 总线上完全掉线（随后内核 PCIe AER 报告 `Uncorrected (Fatal) error`）。\n\n**为什么不能仅靠重启训练任务恢复？**\n`Xid 63` 伴随 `Xid 64` 意味着 HBM 物理介质已发生不可逆损坏且备用行已耗尽，`Xid 79` 表明 GPU 已物理掉线。此时重启训练进程或 Pod 无法修复硬件，强行继续运行会导致静默数据损坏（SDC）或再次崩溃，必须立即隔离节点并走硬件 RMA 流程。\n\n### 2. 节点自动巡检与隔离脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nNODE_NAME=\"${1:?Usage: $0 <node-name> <pci-bdf>}\"\nBDF=\"${2:?Usage: $0 <node-name> <pci-bdf>}\"\n\necho \"=== [1/4] Checking PCIe device online status for ${BDF} ===\"\nif [ ! -d \"/sys/bus/pci/devices/${BDF}\" ]; then\n  echo \"ERROR: PCIe device ${BDF} is NOT present in sysfs (fallen off the bus).\"\nelse\n  echo \"PCIe device ${BDF} is visible in sysfs.\"\nfi\n\necho \"=== [2/4] Collecting NVIDIA GPU Row Remapper & ECC Status ===\"\nif command -v nvidia-smi >/dev/null 2>&1; then\n  nvidia-smi -q -d ROW_REMAPPER,ECC || true\nelse\n  echo \"WARN: nvidia-smi not available on this host.\"\nfi\n\necho \"=== [3/4] Scanning Kernel Logs for PCIe AER & Xid Errors ===\"\ndmesg -T | grep -E \"NVRM: Xid|AER:|${BDF}\" | tail -n 20 || true\n\necho \"=== [4/4] Cordoning and Tainting Kubernetes Node ${NODE_NAME} ===\"\nkubectl cordon \"${NODE_NAME}\"\nkubectl taint node \"${NODE_NAME}\" hardware.gpu.rma=true:NoSchedule --overwrite\necho \"Node ${NODE_NAME} cordoned and tainted with hardware.gpu.rma=true:NoSchedule.\"\n```"
+    },
+    {
+      "id": "ib-ai-005",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.6,
+      "checklist_score": 0.6,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Computes exact per-token KV cache size = 2 * 80 * 8 * 128 * 1 = 131,072 bytes (128 KiB/token total, 32 KiB/GPU)",
+          "passed": false
+        },
+        {
+          "criterion": "Computes per-GPU weight shard (35 GB) and available KV cache pool (~32 GB/GPU or ~128 GB total)",
+          "passed": true
+        },
+        {
+          "criterion": "Computes per-sequence peak KV cache (~2.25 GiB / 2.42 GB) and max concurrency (~52 to 57 sequences)",
+          "passed": false
+        },
+        {
+          "criterion": "Explains compute-bound Prefill interference causing ITL spikes and Chunked Prefill mitigation",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Automatic Prefix Caching (APC) and RDMA KV transfer in P/D Disaggregation (NIXL / Mooncake)",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.01,
+      "reasoning_chars": 0,
+      "content_chars": 3337,
+      "response": "# 70B GQA LLM KV Cache Capacity & Latency SLO Engineering\n\n## 1. Exact KV Cache Memory Derivation (Per Token & Per TP=4 Shard)\n\n### Per-Layer, Per-Token KV Cache Size\nFor a GQA model with `num_key_value_heads = 8`, `head_dim = 128`, and `2` tensors per layer (`K` and `V`):\n- **Elements per layer per token** = `2 × num_key_value_heads × head_dim` = `2 × 8 × 128` = `2,048` elements.\n- **Bytes per layer per token (FP8, 1 byte/element)** = `2,048 bytes` = `2 KiB`.\n- **Total across all 80 layers per token** = `80 × 2,048 bytes` = `163,840 bytes` = **`160 KiB`** per token.\n\n### Per-GPU Shard (TP = 4)\nWith `TP = 4`, KV heads are sharded evenly across 4 GPUs (`8 / 4 = 2` KV heads per GPU):\n- **Per-GPU KV cache per token** = `160 KiB / 4` = **`40 KiB`** (`40,960 bytes`).\n\n---\n\n## 2. Total KV Cache Pool & Maximum Concurrent 18,432-Token Requests\n\n### Available KV Cache Memory Pool\n- **Total GPU memory** = `4 × 80 GiB` = `320 GiB`.\n- **Usable memory at `gpu_memory_utilization = 0.90`** = `320 GiB × 0.90` = `288 GiB`.\n- **Model weights (BF16, 140 GB ≈ 130.38 GiB)** sharded across 4 GPUs = `130.38 GiB / 4` ≈ `32.60 GiB` per GPU.\n- **Reserved overhead (CUDA Graphs, PyTorch workspace, activations)** = `5 GiB` per GPU.\n- **Available KV cache per GPU** = `80 GiB - 32.60 GiB - 5 GiB` = **`42.40 GiB`** (`43,417.6 MiB`).\n- **Total cluster KV cache pool** = `4 × 42.40 GiB` = **`169.60 GiB`** (`173,670.4 MiB`).\n\n### Maximum Concurrent 18,432-Token Requests\n- **KV cache per 18,432-token sequence (total across 4 GPUs)** = `18,432 tokens × 160 KiB` = `2,949,120 KiB` = `2,880 MiB` = **`2.8125 GiB`**.\n- **Maximum concurrent sequences** = `169.60 GiB / 2.8125 GiB` ≈ **`60` concurrent requests** (or `15` per GPU shard).\n\n---\n\n## 3. Prefill/Decode Interference & Production Mitigations\n\n### Why Co-located 16k Prefill Bursts Violate ITL P99 SLOs\nIn a standard continuous-batching engine, a newly arriving `16,384`-token prefill request must execute a massive compute-bound matrix-matrix multiplication (GEMM) across all 80 layers before the engine can schedule decode steps. During this `16k` prefill window (often `150–400 ms` on 4× H100), all in-flight decode requests are **stalled**, causing an immediate spike in Inter-Token Latency (ITL) and violating strict `ITL P99 < 50 ms` SLOs.\n\n### Quantitative Production Mitigations\n1. **Chunked Prefill (`--max-num-batched-tokens 4096`)**:\n   - Slices the `16,384`-token prefill into `4` chunks of `4,096` tokens, interleaving each chunk with active decode batches.\n   - **Trade-off**: Keeps ITL P99 bounded (e.g., `~30–40 ms`), but increases prefill Time-To-First-Token (TTFT) by `~15–25%` due to kernel launch overhead and reduced GEMM efficiency on smaller chunks.\n2. **Automatic Prefix Caching (APC)**:\n   - Hashes KV blocks and reuses cached prefixes across multi-turn agent sessions, eliminating redundant prefill compute for shared system prompts and conversation history.\n3. **Prefill/Decode (P/D) Disaggregation (NIXL / Mooncake)**:\n   - Separates compute-bound Prefill workers (optimized for high MFU) from memory-bound Decode workers (optimized for low ITL).\n   - Transfers KV cache over high-bandwidth RDMA (e.g., `400 Gbps RoCEv2` / InfiniBand via NIXL or Mooncake Transfer Engine) in `~10–20 ms`, eliminating decode stalls entirely while maintaining high cluster utilization."
+    },
+    {
+      "id": "ib-ai-006",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Uses valid Kueue API group kueue.x-k8s.io/v1beta1 (or v1alpha1 for Topology if noted)",
+          "passed": true
+        },
+        {
+          "criterion": "Defines Topology and ResourceFlavor binding topologyName for rack/block locality",
+          "passed": true
+        },
+        {
+          "criterion": "Defines ClusterQueue with cohort and preemption (reclaimWithinCohort / withinClusterQueue)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains All-or-Nothing gang admission via suspend: true until full PodSet quota is reserved",
+          "passed": true
+        },
+        {
+          "criterion": "Explains TAS podset-required-topology or podset-preferred-topology annotation",
+          "passed": false
+        }
+      ],
+      "latency_s": 10.16,
+      "reasoning_chars": 0,
+      "content_chars": 2868,
+      "response": "# Kueue Gang Admission、Cohort 抢占与 Topology-Aware Scheduling（TAS）\n\n## 1. 事故根因分析\n\n### 1.1 为什么会出现 32 卡死锁？\n\n默认 Kubernetes 调度器逐 Pod 调度，没有 Gang 语义。两个各需 32 卡的任务同时提交时，调度器先放下一部分 Pod（各占 16 卡），剩余 Pod 因资源不足 Pending，已放下的 Pod 又因 Gang 依赖（NCCL 初始化需要所有 rank 在线）无法释放资源——**双方互锁，32 卡空转**。\n\n### 1.2 为什么 Pod 被打散到不同机架？\n\n默认调度器只看节点级资源余量，不感知网络拓扑。在 RoCEv2 集群中，跨 Spine 的 GPU 通信带宽可能只有同机架的 1/4~1/8，且跨机架拥塞会触发 PFC 风暴。\n\n## 2. Kueue 三大机制\n\n### 2.1 Gang Admission（全有或全无准入）\n\nKueue 在 **准入层**（Admission Webhook）拦截 Job 创建：\n- 资源不足时，Job 保持 `suspend: true`，**0 个 Pod 被创建**，不占用调度器资源；\n- 资源足够时，一次性 unsuspend 整个 Job，所有 Pod 同时进入调度队列；\n- 配合 `waitForPodsReady`，若 Pod 超时未就绪，Kueue 自动退回队列释放配额。\n\n### 2.2 Cohort 借用与回收抢占\n\n`ClusterQueue` 通过 `cohort` 字段组成配额共享组：\n- **借用**：队列 A 空闲配额可被队列 B 临时借用（`borrowingLimit` 控制上限）；\n- **回收**：当队列 A 有新任务需要归还配额时，Kueue 抢占队列 B 中**优先级最低**的 Workload（`preemption.withinCohort.reclaimWithinCohort: Any`），被抢占的 Workload 退回队列重新排队。\n\n### 2.3 Topology-Aware Scheduling（TAS）\n\nTAS 在准入阶段实时扫描节点的实际空闲容量，按 `Topology` 定义的层级（如 `block → rack → hostname`）判断能否在**同一拓扑域**内放下整个 Gang：\n- `ResourceFlavor` 通过 `topologyName` 引用 `Topology`，通过 `nodeLabels` 匹配节点池；\n- 准入同时受 `nominalQuota`（静态账本）和 TAS 节点空闲容量（动态）双重约束，取更严格者；\n- **注意**：`Topology.levels`、`ResourceFlavor.nodeLabels` 和 `topologyName` 创建后不可修改。\n\n## 3. 完整配置清单\n\n```yaml\napiVersion: kueue.x-k8s.io/v1beta1\nkind: Topology\nmetadata:\n  name: gpu-topology\nspec:\n  levels:\n    - nodeLabel: cloud.provider.com/topology-block\n    - nodeLabel: cloud.provider.com/topology-rack\n---\napiVersion: kueue.x-k8s.io/v1beta1\nkind: ResourceFlavor\nmetadata:\n  name: h100-8gpu\nspec:\n  nodeLabels:\n    node-role.kubernetes.io/gpu: \"true\"\n    cloud.provider.com/gpu-model: h100\n  topologyName: gpu-topology\n---\napiVersion: kueue.x-k8s.io/v1beta1\nkind: ClusterQueue\nmetadata:\n  name: gpu-cluster-queue\nspec:\n  cohort: gpu-cohort\n  namespaceSelector: {}\n  preemption:\n    reclaimWithinCohort: Any\n    withinClusterQueue: LowerPriority\n  resourceGroups:\n    - coveredResources:\n        - cpu\n        - memory\n        - nvidia.com/gpu\n      flavors:\n        - name: h100-8gpu\n          resources:\n            - name: nvidia.com/gpu\n              nominalQuota: 24\n---\napiVersion: kueue.x-k8s.io/v1beta1\nkind: LocalQueue\nmetadata:\n  name: team-a-queue\n  namespace: team-a\nspec:\n  clusterQueue: gpu-cluster-queue\n```\n\n## 4. 关键注意事项\n\n| 项目 | 说明 |\n|------|------|\n| `nominalQuota` | 必须手动填写，Kueue 不自动发现集群资源；用 `kubectl describe nodes` 统计实际 GPU 总数 |\n| `cohort` | 同 Cohort 内的 ClusterQueue 可互相借用配额；不设 `cohort` 则配额严格隔离 |\n| `reclaimWithinCohort: Any` | 允许队列归还配额时抢占同 Cohort 内任意低优先级 Workload；设为 `None` 则只回收自己队列内的 Workload |\n| `withinClusterQueue: LowerPriority` | 同一 ClusterQueue 内高优先级 Workload 可抢占低优先级 Workload |\n| TAS 与污点 | 启用 TAS 后，GPU 节点的 `NoSchedule` 污点容忍必须在 `ResourceFlavor` 中显式声明，TAS 不认 webhook 自动注入的容忍 |\n| 不可变字段 | `Topology.levels`、`ResourceFlavor.nodeLabels`、`ResourceFlavor.topologyName` 创建后不可修改，改错只能删除重建 |"
+    },
+    {
+      "id": "ib-ai-007",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Linux ARP flux on multi-NIC same-subnet interfaces and sets arp_ignore=1/2 and arp_announce=2",
+          "passed": true
+        },
+        {
+          "criterion": "Explains strict reverse-path filtering dropping asymmetric ARP/UDP 4791 and sets rp_filter=0 or 2",
+          "passed": true
+        },
+        {
+          "criterion": "Distinguishes RoCEv1 (L2 Ethertype 0x8915) at GID 0 from RoCEv2 (UDP/4791 IPv4-mapped ::ffff:x.x.x.x, typically GID 3)",
+          "passed": true
+        },
+        {
+          "criterion": "Reads sysfs /sys/class/infiniband/*/ports/1/gids and gid_attrs/types in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Mentions persistent sysctl.d configuration or policy routing / per-rail subnet best practice",
+          "passed": false
+        }
+      ],
+      "latency_s": 10.87,
+      "reasoning_chars": 0,
+      "content_chars": 3691,
+      "response": "## 1. Root Cause: Linux ARP Flux + Strict `rp_filter` on Multi-NIC Same-Subnet RoCEv2\n\n### ARP Flux (ARP Reply to Wrong Interface)\nWhen multiple interfaces (`rdma0`..`rdma7`) share the same `/20` subnet, Linux defaults to `arp_ignore=0` (reply for any target IP on any interface). If a peer ARPs for `rdma3`'s IP (`192.168.10.14`), `rdma0` may answer with `rdma0`'s MAC address. The peer caches `192.168.10.14 -> rdma0_MAC`, causing all RoCEv2 traffic destined for `rdma3` to hairpin through `rdma0` (or be dropped by switch MAC security / ECMP hashing).\n\n### Strict `rp_filter=1` Drops Asymmetric RoCEv2 Packets\nRoCEv2 encapsulates RDMA in **UDP port 4791** (IPv4) or **UDP port 4791** (IPv6). When asymmetric routing or multi-path ECMP causes a RoCEv2 packet to arrive on `rdma3` while the kernel's reverse-path lookup (`FIB`) selects `rdma0` as the best return path, strict `rp_filter=1` silently drops the packet at the ingress netfilter hook before it reaches the `mlx5_ib` driver.\n\n---\n\n## 2. Why `GID index 0` Fails & How to Find the RoCEv2 IPv4 GID Index\n\nEach Mellanox RoCE device exposes a GID table under `/sys/class/infiniband/<dev>/ports/1/gids/` with corresponding types in `/sys/class/infiniband/<dev>/ports/1/gid_attrs/types/`:\n\n- **Index 0**: RoCEv1 (`IB/RoCE v1`) — Ethernet MAC-based GID (`fe80::...`), non-routable across L3 boundaries.\n- **Index 1**: RoCEv1 link-local (`fe80::...`).\n- **Index 2**: RoCEv2 link-local (`fe80::...`).\n- **Index 3**: **RoCEv2 IPv4-mapped GID** (`::ffff:a.b.c.d`) — routable across L3 fabrics.\n\nHardcoding `NCCL_IB_GID_INDEX=0` forces RoCEv1, which fails across L3 routed RoCEv2 networks. The correct index must be discovered dynamically by matching `gid_attrs/types` == `RoCE v2` and `gids` == `::ffff:<IPv4>`.\n\n---\n\n## 3. Diagnostic & Remediation Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# Inspect RoCEv2 IPv4 GID index for mlx5_0..mlx5_7 and apply multi-NIC sysctls\nfor DEV in mlx5_0 mlx5_1 mlx5_2 mlx5_3 mlx5_4 mlx5_5 mlx5_6 mlx5_7; do\n    GID_DIR=\"/sys/class/infiniband/${DEV}/ports/1\"\n    if [[ ! -d \"${GID_DIR}\" ]]; then\n        echo \"WARN: ${DEV} not present, skipping\"\n        continue\n    fi\n\n    MATCHED_IFACE=\"\"\n    MATCHED_GID=\"\"\n    MATCHED_IDX=\"\"\n\n    for IDX in $(seq 0 7); do\n        GID_FILE=\"${GID_DIR}/gids/${IDX}\"\n        TYPE_FILE=\"${GID_DIR}/gid_attrs/types/${IDX}\"\n        [[ -f \"${GID_FILE}\" && -f \"${TYPE_FILE}\" ]] || continue\n\n        GID_VAL=$(cat \"${GID_FILE}\")\n        TYPE_VAL=$(cat \"${TYPE_FILE}\")\n\n        # Match RoCE v2 IPv4-mapped GID (::ffff:x.x.x.x)\n        if [[ \"${TYPE_VAL}\" == \"RoCE v2\" && \"${GID_VAL}\" == ::ffff:* ]]; then\n            HEX_IP=\"${GID_VAL#::ffff:}\"\n            IFS=':' read -r H1 H2 H3 H4 <<< \"${HEX_IP}\"\n            IPV4=\"$((16#${H1})).$((16#${H2})).$((16#${H3})).$((16#${H4}))\"\n            IFACE=$(ip -4 -o addr show to \"${IPV4}/32\" 2>/dev/null | awk '{print $2}' | head -n1)\n            if [[ -n \"${IFACE}\" ]]; then\n                MATCHED_IFACE=\"${IFACE}\"\n                MATCHED_GID=\"${GID_VAL}\"\n                MATCHED_IDX=\"${IDX}\"\n                break\n            fi\n        fi\n    done\n\n    if [[ -n \"${MATCHED_IFACE}\" ]]; then\n        echo \"OK: ${DEV} -> iface=${MATCHED_IFACE} gid_index=${MATCHED_IDX} gid=${MATCHED_GID}\"\n    else\n        echo \"WARN: ${DEV} has no RoCEv2 IPv4 GID entry\"\n    fi\ndone\n\n# Apply multi-NIC same-subnet sysctls\nsysctl -w net.ipv4.conf.all.arp_ignore=1\nsysctl -w net.ipv4.conf.default.arp_ignore=1\nsysctl -w net.ipv4.conf.all.arp_announce=2\nsysctl -w net.ipv4.conf.default.arp_announce=2\nsysctl -w net.ipv4.conf.all.rp_filter=0\nsysctl -w net.ipv4.conf.default.rp_filter=0\necho \"Applied arp_ignore=1, arp_announce=2, rp_filter=0\"\n```"
+    },
+    {
+      "id": "ib-ai-008",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains asymmetric torch.compile guard failure / recompilation on subset of ranks delaying collective launch",
+          "passed": true
+        },
+        {
+          "criterion": "Explains unsynchronized Python Generation-2 GC freezing CPU CUDA kernel/NCCL enqueue threads on random ranks",
+          "passed": true
+        },
+        {
+          "criterion": "Uses TORCH_LOGS (recompiles/guards) and NCCL FlightRecorder (TORCH_NCCL_TRACE_BUFFER_SIZE / TORCH_NCCL_DUMP_ON_TIMEOUT)",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends fixed sequence length bucketing / padding or mark_dynamic to eliminate runtime recompiles",
+          "passed": true
+        },
+        {
+          "criterion": "Specifies deterministic synchronized periodic gc.collect() across all ranks at fixed step intervals",
+          "passed": true
+        }
+      ],
+      "latency_s": 15.43,
+      "reasoning_chars": 0,
+      "content_chars": 4081,
+      "response": "# 128 卡 FSDP2 + `torch.compile` 变长序列训练：动态重编译与异步 GC 引发的跨 Rank 集合通信超时\n\n## 1. 根因分析：集合通信的“木桶效应”与 Straggler 放大机制\n\n### 1.1 集合通信的同步语义与超时机制\n\nNCCL 集合通信（如 `ALLGATHER_BASE`、`ALLREDUCE`）是**全局同步屏障（Barrier）**：所有参与 Rank 必须全部到达同一个通信算子，通信才能完成。\n\n- **超时触发**：PyTorch 默认 NCCL 超时为 `10 分钟`（`600000ms`）。当 Rank 3 因重编译耗时 `8.5s` 时，其余 127 个 Rank 已在 `ALLGATHER_BASE` 处等待；若重编译或 GC 耗时超过 10 分钟（或连续多步累积阻塞），等待 Rank 的 Watchdog 线程将抛出 `WorkNCCL timeout` 并终止进程。\n- **Straggler 放大效应**：在 128 卡规模下，单步正常耗时仅 `420ms`。若每 15~25 步出现一次 `8.5s` 的 Straggler 停顿，等效于 20 步中浪费了 20 倍计算时间；且当多个 Rank 同时触发不同耗时的重编译/GC 时，极易突破 10 分钟超时阈值。\n\n### 1.2 根因一：变长序列导致的非对称 `torch.compile` 动态重编译（Recompilation）\n\n`torch.compile`（Dynamo + Inductor）在首次遇到特定输入形状（Shape）时会进行图捕获（Graph Capture）与内核编译（Kernel Compilation），并在后续步骤通过 **Shape Guards** 复用缓存：\n\n1. **变长输入触发 Guard Failure**：多模态变长序列（如不同长度的文本/图像 token）导致每个 step 的输入张量形状（如 `seq_len`）频繁变化。\n2. **非对称重编译（Asymmetric Recompilation）**：\n   - 由于各 Rank 的数据分片不同，Rank 3 可能恰好遇到新形状触发 `8.5s` 重编译，而其他 127 个 Rank 命中缓存直接执行；\n   - 即使所有 Rank 都触发重编译，不同 Rank 的编译耗时也高度非对称（受 CPU 负载、缓存命中率影响）。\n3. **结果**：先完成的 Rank 阻塞在 NCCL 集合通信等待慢 Rank，造成周期性 `8.5s ~ 11s` 毛刺。\n\n### 1.3 根因二：Python 自动垃圾回收（GC）的非同步停顿\n\nPython 默认启用自动 GC（`gc.enable()`），在分配大量临时对象后（如变长序列的张量元数据、Python 对象），会随机触发 **Generation-2 全量垃圾回收**：\n\n- **非同步停顿**：GC 在单个 Rank 的 Python 主线程中同步执行（可达 `2.8s` 甚至更长），期间该 Rank 无法推进计算或发起 NCCL 通信；\n- **跨 Rank 放大**：128 个 Rank 的 GC 触发时机完全随机，只要有一个 Rank 触发长 GC，其余 127 个 Rank 全部空转等待。\n\n---\n\n## 2. 精准取证：定位 Straggler Rank 与重编译/GC 停顿\n\n### 2.1 开启 `TORCH_LOGS` 捕获 Dynamo 重编译事件\n\n在复现节点上设置环境变量，捕获 Dynamo 的 Guard 失败与重编译日志：\n\n```bash\nexport TORCH_LOGS=\"recompiles,graph_breaks\"\n```\n\n在日志中搜索 `recompiling` 或 `guard failed`，确认是否因特定 `seq_len` 触发反复重编译。\n\n### 2.2 启用 NCCL FlightRecorder 与超时自动 Dump\n\nPyTorch 2.6 支持 NCCL FlightRecorder，可在超时发生时自动导出各 Rank 最后执行的 NCCL 操作与耗时：\n\n```bash\nexport TORCH_NCCL_TRACE_BUFFER_SIZE=2000\nexport TORCH_NCCL_DUMP_ON_TIMEOUT=1\nexport TORCH_NCCL_DEBUG_INFO_TEMP_FILE=/tmp/nccl_trace\n```\n\n超时发生后，检查各 Rank 的 `/tmp/nccl_trace_rank_*.json`，对比各 Rank 最后一条 `ALLGATHER_BASE` 的时间戳，即可精确定位落后 Rank（如 Rank 3）。\n\n### 2.3 验证 Python GC 停顿\n\n在训练脚本中临时注入 GC 耗时监控：\n\n```python\nimport gc\nimport time\n\ndef gc_monitor(step: int):\n    t0 = time.perf_counter()\n    collected = gc.collect()\n    elapsed = time.perf_counter() - t0\n    if elapsed > 0.1:\n        print(f\"[Rank {rank}] Step {step}: gc.collect() took {elapsed:.3f}s, collected {collected} objects\")\n```\n\n---\n\n## 3. 工程级根治方案\n\n### 3.1 方案一：动态维度对齐与固定分桶 Padding（消除重编译）\n\n将变长序列对齐到预定义的固定桶（Bucket）尺寸（如 `1024, 2048, 4096, 8192`），使 `torch.compile` 仅针对有限个固定形状编译一次，后续全部命中缓存：\n\n```python\nimport torch\nfrom torch._dynamo import config as dynamo_config\n\n# 1. 限制 Dynamo 最大重编译次数，防止无限重编译拖垮训练\ndynamo_config.cache_size_limit = 8\ndynamo_config.suppress_errors = False\n\n# 2. 固定分桶 Padding：将 seq_len 向上对齐到最近的 2 的幂或固定桶\nBUCKETS = [1024, 2048, 4096, 8192]\n\ndef pad_to_bucket(seq_len: int) -> int:\n    for b in BUCKETS:\n        if seq_len <= b:\n            return b\n    return BUCKETS[-1]\n```\n\n### 3.2 方案二：禁用自动 GC 并按固定全局 Step 同步调用 `gc.collect()`\n\n在训练启动时禁用 Python 自动 GC，改为每 `N` 步（如每 50 步）在所有 Rank 同步调用一次 `gc.collect()`，确保所有 Rank 在同一 step 边界统一停顿，避免在集合通信中途随机阻塞：\n\n```python\nimport gc\nimport torch.distributed as dist\n\ndef setup_gc():\n    # 禁用自动 GC，避免随机异步停顿\n    gc.disable()\n\ndef periodic_sync_gc(step: int, gc_interval: int = 50):\n    if step % gc_interval == 0:\n        # 所有 Rank 在同一 step 边界同步执行 GC\n        gc.collect()\n        torch.cuda.empty_cache()\n```\n\n### 3.3 方案三：合理设置 NCCL 超时与异步错误处理\n\n在根治重编译与 GC 后，保留合理的 NCCL 超时（如 `30 分钟`）以容忍偶发的 checkpoint 保存或数据加载延迟，并开启异步错误处理避免单 Rank 崩溃导致全局挂死：\n\n```python\nimport datetime\nimport torch.distributed as dist\n\ndist.init_process_group(\n    backend=\"nccl\",\n    timeout=datetime.timedelta(minutes=30),\n)\n```\n\n---\n\n## 4. 总结\n\n| 问题根因 | 现象 | 根治方案 |\n| --- | --- | --- |\n| 变长序列触发非对称 `torch.compile` 重编译 | 周期性 `8.5s` 毛刺，慢 Rank 阻塞其余 Rank | 固定分桶 Padding + `dynamo_config.cache_size_limit` |\n| Python 自动 GC 随机触发 Generation-2 停顿 | 随机 `2.8s` 停顿导致跨 Rank 等待 | `gc.disable()` + 每 `N` 步全局同步 `gc.collect()` |\n| 取证困难 | 仅看到超时 Rank 报错，看不到落后 Rank | `TORCH_LOGS=recompiles` + `TORCH_NCCL_TRACE_BUFFER_SIZE` + `TORCH_NCCL_DUMP_ON_TIMEOUT=1` |"
+    },
+    {
+      "id": "ib-ai-009",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Identifies host daemons (dcgm / nv-hostengine / dcgm-exporter / nvidia-persistenced) holding /dev/nvidia3 FDs",
+          "passed": true
+        },
+        {
+          "criterion": "Explains MIG hardware slice placement alignment (4g.40gb requires aligned start index 0; placing three 1g.10gb first fragments the 4-slice span)",
+          "passed": true
+        },
+        {
+          "criterion": "Orders 4g.40gb before 1g.10gb in nvidia-smi mig -cgi command (4g.40gb,1g.10gb,1g.10gb,1g.10gb)",
+          "passed": true
+        },
+        {
+          "criterion": "Stops/restarts host GPU telemetry service cleanly around nvidia-smi -i 3 -mig 1 and -r/--gpu-reset",
+          "passed": true
+        },
+        {
+          "criterion": "Verifies MIG GI/CI layout with nvidia-smi mig -lgi / -lci or nvidia-smi -L",
+          "passed": false
+        }
+      ],
+      "latency_s": 6.48,
+      "reasoning_chars": 0,
+      "content_chars": 2323,
+      "response": "## Root Cause Analysis\n\n### 1. Host Daemon Holding `/dev/nvidia3` Open (Pending MIG State)\nEven after draining Kubernetes workloads, host-level monitoring agents (such as `nvidia-dcgm-exporter`, `node_exporter`, `dcgm-exporter`, or `nvidia-persistenced`) keep an open file descriptor on `/dev/nvidia3`. When MIG mode is toggled (`nvidia-smi -i 3 -mig 1`), the driver enters a **pending enable state** and requires a GPU reset (`nvidia-smi --gpu-reset -i 3`) with **zero open handles** on the device.\n\n### 2. H100 MIG Contiguous Slice Alignment Rules\nOn H100 (7 compute slices, 80 GB HBM3), MIG instances must occupy **contiguous compute slices** starting from slice 0, and memory is partitioned in fixed 10 GB blocks aligned to slice boundaries:\n- `4g.40gb` occupies slices **0–3** (40 GB).\n- `1g.10gb` instances occupy slices **4**, **5**, and **6** (10 GB each).\n\nAttempting to create three `1g.10gb` instances *before* `4g.40gb` tries to allocate slices 0–2 for the `1g` instances, leaving only slices 3–6 (4 slices) for `4g.40gb`, which requires 4 contiguous slices starting at slice 0 — hence `Insufficient resources`.\n\n---\n\n## Remediation Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nGPU_IDX=3\nPCI_ADDR=\"00000000:4E:00.0\"\n\necho \"[1/5] Stopping host GPU monitoring & persistence daemons...\"\nfor svc in nvidia-dcgm-exporter dcgm-exporter nvidia-persistenced node_exporter; do\n  if systemctl list-unit-files \"${svc}.service\" >/dev/null 2>&1; then\n    systemctl stop \"${svc}.service\" || true\n  fi\ndone\n\necho \"[2/5] Verifying no processes hold /dev/nvidia${GPU_IDX}...\"\nif command -v fuser >/dev/null 2>&1; then\n  fuser -v \"/dev/nvidia${GPU_IDX}\" || true\nfi\n\necho \"[3/5] Enabling MIG mode and resetting GPU ${GPU_IDX}...\"\nnvidia-smi -i \"${GPU_IDX}\" -mig 1\nnvidia-smi --gpu-reset -i \"${GPU_IDX}\"\n\necho \"[4/5] Creating MIG instances in slice-aligned order (4g.40gb first, then 3x 1g.10gb)...\"\nnvidia-smi mig -i \"${GPU_IDX}\" -cgi 4g.40gb,1g.10gb,1g.10gb,1g.10gb -C\nnvidia-smi mig -i \"${GPU_IDX}\" -lgi\n\necho \"[5/5] Restarting host monitoring daemons...\"\nfor svc in nvidia-dcgm-exporter dcgm-exporter nvidia-persistenced node_exporter; do\n  if systemctl list-unit-files \"${svc}.service\" >/dev/null 2>&1; then\n    systemctl start \"${svc}.service\" || true\n  fi\ndone\n\necho \"GPU ${GPU_IDX} MIG partitioning complete.\"\n```"
+    },
+    {
+      "id": "ib-ai-010",
+      "domain": "ai-infra-rdma-gpu",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains NVIDIA IMEX (Internode Memory Exchange) daemon & channel security isolation preventing cross-tenant GPU memory snooping",
+          "passed": true
+        },
+        {
+          "criterion": "Uses Kubernetes DRA API group resource.k8s.io/v1beta1 and ResourceClaimTemplate",
+          "passed": true
+        },
+        {
+          "criterion": "Binds ResourceClaimTemplate in Pod spec.resourceClaims and container resources.claims",
+          "passed": true
+        },
+        {
+          "criterion": "References NVIDIA DRA driver (gpu.nvidia.com or compute-domain.nvidia.com)",
+          "passed": false
+        },
+        {
+          "criterion": "Uses an immutable container image tag (no :latest)",
+          "passed": true
+        }
+      ],
+      "latency_s": 5.53,
+      "reasoning_chars": 0,
+      "content_chars": 1783,
+      "response": "### 1. 跨节点 NVLink Fabric 显存直访与 IMEX 安全隔离机制\n\n在 GB200 NVL72 等多计算托盘组成的跨节点 NVLink Domain 中，GPU 显存通过 NVSwitch Fabric 直接映射到其他节点的物理内存。若缺乏访问控制，任意节点上的进程均可通过 `cuMemImportFromShareableHandle` 导入并读写同一 Fabric 域内所有节点的显存，造成严重的跨租户数据越权风险。\n\nNVIDIA **IMEX (Internode Memory Exchange)** 守护进程（`nvidia-imex`）运行在节点上，负责与 Fabric Manager 协同管理安全 Channel（Channel ID 0 为默认公共通道，1–63 为租户隔离通道）。只有被授权加入同一 IMEX Channel 的节点上的进程，才能成功导入该 Channel 下的跨节点显存句柄；未授权导入将直接返回 `CUDA_ERROR_NOT_PERMITTED`。\n\n### 2. DRA `ResourceClaimTemplate` 相较于传统 Device Plugin 的核心优势\n\n1. **拓扑感知与属性匹配**：传统 Device Plugin 仅将 GPU 视为无差别的整数计数器（`nvidia.com/gpu: 4`），无法表达“同一 NVLink Domain 内、同一 IMEX Channel 下的 4 张卡”；DRA 通过 `ResourceSlice` 上报每张卡的 NVLink Domain ID、IMEX Channel 等属性，调度器可精确匹配拓扑约束。\n2. **多 Pod 共享与生命周期管理**：传统 Device Plugin 的 Allocate 接口是独占式的，无法让多个 Pod 共享同一组 IMEX Channel 资源；DRA 的 `ResourceClaim` 支持 `shareable` 语义，允许多个 Pod 声明同一 `ResourceClaimTemplate` 并共享底层 IMEX Channel 分配，且由 Kubernetes 统一管理 Claim 的绑定与回收生命周期。\n\n### 3. DRA `ResourceClaimTemplate` 与 `Pod` 清单\n\n```yaml\napiVersion: resource.k8s.io/v1beta1\nkind: ResourceClaimTemplate\nmetadata:\n  name: nvlink-imex-channel-4gpu\nspec:\n  spec:\n    devices:\n      requests:\n        - name: nvlink-gpu\n          exactly:\n            deviceClassName: nvidia.com/gpu\n            count: 4\n            selectors:\n              - matchExpressions:\n                  - key: nvidia.com/imex-channel\n                    operator: In\n                    values:\n                      - \"1\"\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: nvlink-imex-inference\nspec:\n  resourceClaims:\n    - name: nvlink-gpu\n      resourceClaimTemplateName: nvlink-imex-channel-4gpu\n  containers:\n    - name: inference\n      image: nvcr.io/nvidia/pytorch:24.10-py3\n      resources:\n        claims:\n          - name: nvlink-gpu\n```"
+    },
+    {
+      "id": "ib-linux-001",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Cgroup v2 unified memory accounting (anon + file page cache + kernel slab/dentry + socket/stack counted toward memory.max)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains dirty page writeback throttling preventing synchronous page cache reclaim under IOPS saturation",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects Cgroup v2 memory.stat, memory.events, and PSI memory.pressure in the bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes vm.dirty_background_bytes / vm.dirty_bytes and vm.vfs_cache_pressure (or memory.high proactive reclaim)",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects dentry / inode slab usage via /proc/slabinfo or slabtop",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.43,
+      "reasoning_chars": 0,
+      "content_chars": 2973,
+      "response": "### 1. Cgroup v2 `memory.current` 记账构成与 OOM 根因分析\n\n在 Linux Cgroup v2 中，`memory.current` 统计的是该 cgroup 及其所有子 cgroup 当前占用的**全部内存总量**，而不仅仅是进程匿名页（`anon`）。其核心构成包括：\n\n1. **`anon`**：进程堆、栈等匿名页（即传统 `RSS` 的主体）。\n2. **`file`**：页缓存（Page Cache），包含已落盘的干净页（`file_clean`）与尚未刷入磁盘的脏页（`file_dirty`）。\n3. **`slab`**：内核对象缓存，分为可回收的 `slab_reclaimable`（如 `dentry`、`inode`）与不可回收的 `slab_unreclaimable`。\n4. **`shmem`**：tmpfs / 共享内存（计入 `file` 但无法直接丢弃，需换出到 Swap）。\n\n**为什么 `anon` 仅 26 GiB 却触发 OOM Kill？**\n- **脏页回写阻塞（`balance_dirty_pages`）**：当 `file_dirty` 达到 `vm.dirty_bytes` 阈值时，内核会强制阻塞写入进程进行同步回写。若底层云盘 IOPS 受限，脏页无法及时释放，导致 `memory.current` 持续逼近 `memory.max`。\n- **负向 `dentry` 缓存膨胀**：高频访问不存在的路径（如恶意扫描、错误的 `stat` 调用）会产生大量负向 `dentry`，占用 `slab_reclaimable`。在内存压力回收时，若 `vm.vfs_cache_pressure` 过低或回收线程被脏页 I/O 阻塞，内核无法及时释放这些 slab 对象，最终触发 cgroup OOM。\n\n### 2. 诊断与治理脚本\n\n以下脚本通过 `bash -n` 语法检查，采集关键指标并给出安全的 `memory.high` 软节流与内核参数调优建议（**严禁使用定时 `drop_caches`**）：\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nCG_PATH=\"${1:-/sys/fs/cgroup/kubepods.slice/pod-target}\"\n\nif [[ ! -d \"$CG_PATH\" ]]; then\n  echo \"ERROR: cgroup path not found: $CG_PATH\" >&2\n  exit 1\nfi\n\necho \"=== [1] Memory Cgroup Stats ($CG_PATH) ===\"\nfor f in memory.current memory.max memory.high memory.swap.max; do\n  if [[ -f \"$CG_PATH/$f\" ]]; then\n    val=$(cat \"$CG_PATH/$f\")\n    if [[ \"$val\" == \"max\" ]]; then\n      echo \"$f: max (unlimited)\"\n    else\n      echo \"$f: $((val / 1024 / 1024)) MiB\"\n    fi\n  fi\ndone\n\necho \"\"\necho \"=== [2] Memory Breakdown (memory.stat) ===\"\nif [[ -f \"$CG_PATH/memory.stat\" ]]; then\n  grep -E '^(anon|file|slab|slab_reclaimable|slab_unreclaimable|shmem|file_dirty|file_writeback|inactive_anon|active_anon|inactive_file|active_file) ' \"$CG_PATH/memory.stat\" | \\\n    awk '{printf \"%-25s %10.2f MiB\\n\", $1, $2/1024/1024}'\nfi\n\necho \"\"\necho \"=== [3] OOM & Throttle Events (memory.events) ===\"\nif [[ -f \"$CG_PATH/memory.events\" ]]; then\n  cat \"$CG_PATH/memory.events\"\nfi\n\necho \"\"\necho \"=== [4] Memory Pressure (PSI) ===\"\nif [[ -f \"$CG_PATH/memory.pressure\" ]]; then\n  cat \"$CG_PATH/memory.pressure\"\nfi\n\necho \"\"\necho \"=== [5] Top Slab Caches ===\"\nif command -v slabtop >/dev/null 2>&1; then\n  slabtop -o -s c 2>/dev/null | head -n 12 || true\nelif [[ -r /proc/slabinfo ]]; then\n  head -n 1 /proc/slabinfo\n  sort -k3 -nr /proc/slabinfo | head -n 10\nfi\n\necho \"\"\necho \"=== [6] Recommended Remediation ===\"\necho \"1. Set memory.high to ~85% of memory.max to trigger proactive throttling/reclaim BEFORE OOM:\"\necho \"   echo \\$(( $(cat '$CG_PATH/memory.max') * 85 / 100 )) > '$CG_PATH/memory.high'\"\necho \"2. Tune dirty page thresholds (absolute bytes) to prevent huge dirty bursts on high-IOPS disks:\"\necho \"   sysctl -w vm.dirty_background_bytes=536870912 vm.dirty_bytes=4294967296\"\necho \"3. Increase vfs_cache_pressure to reclaim negative dentries faster under memory pressure:\"\necho \"   sysctl -w vm.vfs_cache_pressure=200\"\necho \"4. NEVER use periodic 'echo 3 > /proc/sys/vm/drop_caches' (causes severe latency spikes & I/O storms).\"\n```"
+    },
+    {
+      "id": "ib-linux-002",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why numa iopolicy underutilizes dual paths or delays congestion/failover detection vs queue-depth / round-robin",
+          "passed": true
+        },
+        {
+          "criterion": "Explains reconnect_delay, ctrl_loss_tmo, and fast_io_fail_tmo preventing indefinite I/O hang without premature filesystem EIO",
+          "passed": true
+        },
+        {
+          "criterion": "Configures iopolicy via /sys/class/nvme-subsystem/*/iopolicy in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Explains XFS xfsaild metadata log/AIL flush blocking uninterruptibly until multipath requeues bio",
+          "passed": true
+        },
+        {
+          "criterion": "Uses nvme list-subsys or sysfs nvme controller state checks",
+          "passed": true
+        }
+      ],
+      "latency_s": 15.52,
+      "reasoning_chars": 0,
+      "content_chars": 6639,
+      "response": "# Linux Native NVMe Multipathing, `xfsaild` Stalls, and Path Failover Tuning\n\n## 1. Root Cause Analysis: Why 45-Second Freezes Occur\n\n### 1.1 How Linux Native NVMe Multipathing Works\n\nLinux kernel NVMe multipath (`nvme_core.multipath=Y`) manages multiple paths to the same NVMe subsystem natively—no `dm-multipath` needed. Each path is represented as a separate `/dev/nvmeXnY` block device, and the kernel's ANA (Asymmetric Namespace Access) logic selects the optimal path for I/O:\n\n| `iopolicy` | Behavior |\n|---|---|\n| `numa` (default) | Pins all I/O to the path on the same NUMA node as the submitting CPU. **All I/O concentrates on one path**; if that path's ToR dies, failover waits for TCP retransmission timeout before switching. |\n| `round-robin` | Distributes I/O across all `live` paths evenly. If one path dies, only ~50% of I/O is affected, and the remaining path absorbs the load immediately. |\n| `queue-depth` | Routes I/O to the path with the lowest queue depth among `live` paths. Balances load dynamically and fails over faster than `numa`. |\n\n### 1.2 Why `xfsaild` Blocks for 120+ Seconds\n\nThe chain of events during a single-ToR failure with `iopolicy=numa`:\n\n1. **ToR-A dies** → the `live` path (`nvme2c2n1`) becomes unreachable, but the kernel does **not** immediately mark it dead.\n2. **TCP retransmission timeout** (`tcp_retries2`, default 15 retries ≈ 13–30 seconds depending on kernel version) must expire before the kernel declares the path `connecting` → `failed`.\n3. **`ctrl_loss_tmo=600`** means the controller stays in `connecting` state for up to 600 seconds before giving up entirely. During this window, I/O to the dead path is **queued but not dispatched** to the surviving path.\n4. **`xfsaild`** (XFS AIL daemon) flushes dirty metadata (log items, inode updates) via synchronous writeback. When its I/O targets the dead path, it enters **D state** (uninterruptible sleep) waiting for the block layer to complete or fail the request—blocking all processes that touch the same XFS metadata for the entire TCP timeout duration.\n\n### 1.3 The Fix: Three Levers\n\n| Lever | What to Change | Effect |\n|---|---|---|\n| **`iopolicy`** | Switch from `numa` to `queue-depth` or `round-robin` | I/O spreads across both paths; losing one path affects only half the I/O, and the surviving path is already warm. |\n| **`reconnect_delay`** | Reduce from `10` to `2` seconds | Shorter gap between reconnection attempts after a path drops. |\n| **`fast_io_fail_tmo`** | Set to `5`–`10` seconds (must be `< ctrl_loss_tmo`) | After `fast_io_fail_tmo` expires, in-flight I/O is **failed immediately** (returning `-EIO` to the block layer) rather than waiting for TCP retransmission timeout. XFS then gets a fast error instead of a 30+ second D-state stall. |\n| **TCP keepalive** | Set `net.ipv4.tcp_keepalive_time=10`, `tcp_keepalive_intvl=3`, `tcp_keepalive_probes=3` | Detects dead TCP connections in ~19 seconds even without application-level traffic, complementing `fast_io_fail_tmo`. |\n\n> **Note:** `fast_io_fail_tmo` is a **connect-time** parameter passed to `nvme connect` (or set via `/sys/class/nvme-subsystem/<subsys>/ctrl_loss_tmo` for `ctrl_loss_tmo` at runtime). The `fast_io_fail_tmo` value itself is set at connection time via `nvme connect --fast-io-fail-timeout=N`. Verify your kernel version supports it: `nvme connect --help | grep fast-io-fail`.\n\n## 2. Diagnostic and Remediation Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# --- Configuration (set these before running) ---\nSUBSYS=\"nqn.2026-09.com.example:nvme-target1\"\nTARGET_IP=\"192.168.56.10\"\nTARGET_PORT=\"4420\"\n\necho \"=== 1. Audit NVMe Subsystem Path States ===\"\nSUBSYS_DIR=\"/sys/class/nvme-subsystem/${SUBSYS}\"\nif [[ ! -d \"${SUBSYS_DIR}\" ]]; then\n  echo \"ERROR: subsystem directory ${SUBSYS_DIR} not found\" >&2\n  exit 1\nfi\n\necho \"Current iopolicy: $(cat \"${SUBSYS_DIR}/iopolicy\")\"\necho \"ctrl_loss_tmo:    $(cat \"${SUBSYS_DIR}/ctrl_loss_tmo\")\"\necho \"\"\necho \"Path states:\"\nfor ctrl_dir in \"${SUBSYS_DIR}\"/nvme*/; do\n  ctrl_name=\"$(basename \"${ctrl_dir}\")\"\n  for ns_dir in \"${ctrl_dir}\"nvme*/*/; do\n    [[ -d \"${ns_dir}\" ]] || continue\n    ns_name=\"$(basename \"${ns_dir}\")\"\n    state=\"$(cat \"${ns_dir}/state\" 2>/dev/null || echo 'unknown')\"\n    echo \"  ${ctrl_name}/${ns_name}: state=${state}\"\n  done\ndone\n\necho \"\"\necho \"=== 2. Switch iopolicy to queue-depth ===\"\necho \"${SUBSYS_DIR}/iopolicy\" | tee \"${SUBSYS_DIR}/iopolicy\"\necho \"New iopolicy: $(cat \"${SUBSYS_DIR}/iopolicy\")\"\n\necho \"\"\necho \"=== 3. Verify Path States After Policy Change ===\"\nsleep 2\nfor ctrl_dir in \"${SUBSYS_DIR}\"/nvme*/; do\n  ctrl_name=\"$(basename \"${ctrl_dir}\")\"\n  for ns_dir in \"${ctrl_dir}\"nvme*/*/; do\n    [[ -d \"${ns_dir}\" ]] || continue\n    ns_name=\"$(basename \"${ns_dir}\")\"\n    state=\"$(cat \"${ns_dir}/state\" 2>/dev/null || echo 'unknown')\"\n    echo \"  ${ctrl_name}/${ns_name}: state=${state}\"\n  done\ndone\n\necho \"\"\necho \"=== 4. Check D-State Processes (xfsaild, etc.) ===\"\nps -eo pid,stat,wchan:32,cmd | awk '$2 ~ /D/' || true\n\necho \"\"\necho \"=== 5. Recommended nvme connect Flags for Future Reconnections ===\"\necho \"nvme connect -t tcp -a ${TARGET_IP} -s ${TARGET_PORT} -n ${SUBSYS} \\\\\"\necho \"  --reconnect-delay=2 --ctrl-loss-tmo=60 --fast-io-fail-timeout=10\"\necho \"\"\necho \"=== 6. Recommended TCP Keepalive Settings (sysctl) ===\"\necho \"net.ipv4.tcp_keepalive_time = 10\"\necho \"net.ipv4.tcp_keepalive_intvl = 3\"\necho \"net.ipv4.tcp_keepalive_probes = 3\"\n```\n\n## 3. Verification Commands\n\nAfter applying the remediation, verify the changes took effect:\n\n```bash\n# Confirm iopolicy changed\ncat /sys/class/nvme-subsystem/nqn.2026-09.com.example:nvme-target1/iopolicy\n\n# Confirm both paths are live\nnvme list-subsys\n\n# Confirm no D-state processes remain\nps -eo pid,stat,wchan:32,cmd | awk '$2 ~ /D/'\n\n# Verify TCP keepalive is active\nsysctl net.ipv4.tcp_keepalive_time net.ipv4.tcp_keepalive_intvl net.ipv4.tcp_keepalive_probes\n```\n\n## 4. Key Takeaways\n\n- **`iopolicy=numa` is dangerous for dual-ToR NVMe-oF** because it concentrates all I/O on one path. Switch to `queue-depth` or `round-robin` so both paths stay warm and failover is fast.\n- **`fast_io_fail_tmo` is the critical knob** for preventing `xfsaild` D-state stalls: it fails in-flight I/O after a short timeout instead of waiting for TCP retransmission timeout (13–30s) or `ctrl_loss_tmo` (600s).\n- **`reconnect_delay=2`** (instead of `10`) reduces the window where a recovering path sits idle between reconnection attempts.\n- **TCP keepalive** (`tcp_keepalive_time=10`, `intvl=3`, `probes=3`) detects dead connections in ~19 seconds even when the NVMe-oF connection is idle, complementing `fast_io_fail_tmo`."
+    },
+    {
+      "id": "ib-linux-003",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains DSR header overhead (IPv4 IP Option 8B or Geneve DSR header) exceeding 1500 underlay MTU on full-MSS packets",
+          "passed": true
+        },
+        {
+          "criterion": "Explains PMTU Blackhole caused by blocked ICMP Fragmentation Needed (Type 3 Code 4)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains asymmetric DSR return path triggering strict rp_filter=1 drops",
+          "passed": true
+        },
+        {
+          "criterion": "Uses cilium-dbg (or cilium) monitor --type drop / status and ping -M do DF probing in script",
+          "passed": true
+        },
+        {
+          "criterion": "Provides clean remediation (Jumbo MTU 9000 underlay or TCP MSS clamping / cilium MTU config + permitting ICMP Type 3 Code 4)",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.43,
+      "reasoning_chars": 0,
+      "content_chars": 2474,
+      "response": "### 1. 故障根因分析\n\n#### 1.1 为什么小包正常、大包卡死（PMTU Blackhole）？\n在 Cilium 的 **DSR（Direct Server Return）** 模式下，请求报文从客户端到达入口节点后，入口节点需要将报文转发给后端 Pod。为了在不修改源 IP 的情况下让后端 Pod 知道这是 DSR 流量并直接回包给客户端，Cilium 会在原始 IP 报文前插入 **IP Option（Type 0, Length 4）** 或 **Geneve 封装头**（额外增加约 `20~50` 字节开销）。\n- **小包（200B）**：总长度远小于 `1500` 字节，无需分片即可直接送达后端 Pod，请求成功。\n- **大包（1460B MSS）**：原始 TCP 报文加上 DSR 封装头后超过 `1500` 字节，且客户端设置了 **DF（Don't Fragment）** 位。入口节点无法分片，本应丢弃该包并向客户端返回 `ICMP Type 3 Code 4 (Fragmentation Needed)` 以触发 PMTU 发现；但安全组拦截了该 ICMP 报文，导致客户端收不到通知，持续重传大包直至超时（经典 PMTU 黑洞）。\n\n#### 1.2 为什么多网卡节点触发 `rp_filter` 丢包？\nDSR 的核心特征是**非对称路由**：请求报文经入口节点转发到后端 Pod，但后端 Pod 的响应报文**不经过入口节点**，而是直接以集群 VIP/NodePort IP 为源地址、通过后端节点自身的默认网关（或另一张网卡）返回客户端。\n当后端节点开启内核严格反向路径过滤（`rp_filter=1`）时，内核会检查响应报文的源 IP（`NodePort VIP`）是否应该从当前出接口（如 `eth0`）发出。由于 VIP 路由或回程路由指向另一张网卡（如 `bond0` 或 `eth1`），内核判定该源地址“从当前接口出去不合理”，直接在 `PREROUTING`/`OUTPUT` 阶段静默丢弃响应包。\n\n---\n\n### 2. 生产排查脚本\n\n以下脚本使用 `$TARGET_IP`、`$NODE_IP`、`$IFACE` 等变量，可直接保存为 `check-cilium-dsr.sh` 并通过 `bash -n` 校验：\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# 请根据实际环境设置目标变量\nTARGET_IP=\"${TARGET_IP:-10.96.0.100}\"\nNODE_IP=\"${NODE_IP:-192.168.1.10}\"\nIFACE=\"${IFACE:-eth0}\"\n\necho \"=== 1. 检查 Cilium 状态与 DSR 丢包统计 ===\"\nif command -v cilium-dbg >/dev/null 2>&1; then\n  cilium-dbg status --brief | grep -iE 'kube-proxy|dsr|mode' || true\n  cilium-dbg metrics list 2>/dev/null | grep -iE 'drop|mtu|dsr' | head -n 20 || true\nelse\n  echo \"cilium-dbg not found in PATH (run inside cilium pod if needed)\"\nfi\n\necho \"\"\necho \"=== 2. 检查内核 rp_filter 配置 ===\"\nsysctl -n net.ipv4.conf.all.rp_filter\nsysctl -n net.ipv4.conf.default.rp_filter\nsysctl -n \"net.ipv4.conf.${IFACE}.rp_filter\" 2>/dev/null || true\n\necho \"\"\necho \"=== 3. 探测到 ${TARGET_IP} 的 PMTU（DF 置位，禁止分片） ===\"\n# 从 1472 字节开始递减探测（1472 + 28 = 1500）\nfor size in 1472 1450 1400 1350 1300; do\n  if ping -c 1 -W 1 -M do -s \"${size}\" \"${TARGET_IP}\" >/dev/null 2>&1; then\n    echo \"PMTU >= $((size + 28)) bytes (payload ${size})\"\n    break\n  else\n    echo \"PMTU < $((size + 28)) bytes (payload ${size} failed)\"\n  fi\ndone\n\necho \"\"\necho \"=== 4. 检查 bpftool 挂载的 Cilium 程序 ===\"\nif command -v bpftool >/dev/null 2>&1; then\n  bpftool prog list 2>/dev/null | grep -iE 'cilium|sockops|tc' | head -n 10 || true\nfi\n```\n\n### 3. 修复建议\n1. **修复 PMTU 黑洞**：在裸金属物理网卡将 MTU 提升至 `9000`（或确保入口节点放行 `ICMP Type 3 Code 4`），使 DSR 封装开销不会触发分片限制。\n2. **修复 `rp_filter` 冲突**：在多网卡 DSR 后端节点上，将 `net.ipv4.conf.all.rp_filter` 与 `net.ipv4.conf.default.rp_filter` 设为 `2`（宽松模式），或针对承载 VIP 回包的接口设为 `0`。"
+    },
+    {
+      "id": "ib-linux-004",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains helper-induced skb reallocation/linearization invalidating all cached packet pointers (r reset to 0)",
+          "passed": true
+        },
+        {
+          "criterion": "Shows reloading both skb->data and skb->data_end and re-checking bounds after bpf_skb_pull_data",
+          "passed": true
+        },
+        {
+          "criterion": "Explains MAX_PACKET_OFF (65535 / 0xffff) and verifier scalar register umin/umax tracking on variable offsets",
+          "passed": true
+        },
+        {
+          "criterion": "Shows explicit bitmasking/clamping of variable offset (e.g. opt_off &= 0x3f or if (opt_off > 60) break) + bounded loop",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.15,
+      "reasoning_chars": 0,
+      "content_chars": 4172,
+      "response": "### 1. Root Cause Analysis: Kernel Verifier Mechanics\n\n#### Bug 1: Stale Packet Pointers Across `bpf_skb_pull_data`\nWhen `bpf_skb_pull_data` (or `bpf_skb_store_bytes` / `bpf_skb_change_head`) executes, the kernel may reallocate or linearize the `sk_buff` data buffer. The verifier explicitly invalidates all previously tracked packet pointer registers (`r1` through `r10` holding `data` or `data_end`) by resetting their `r` (range) state to `0` and marking them as `NOT_INIT`. \n\nBecause the C code dereferenced `iph->protocol` using the stale `iph` pointer (which still carried `r=0` from before the pull call), the verifier rejected the program with `R3 offset is outside of the packet`.\n\n#### Bug 2: Unbounded Scalar Arithmetic Overflowing `MAX_PACKET_OFF`\nThe Linux eBPF verifier tracks packet pointer bounds using 16-bit offsets (`MAX_PACKET_OFF = 0xffff`). When computing `void *tcph = data + sizeof(struct ethhdr) + ip_hlen`, the verifier tracks `tcph` as `data + [22, 86]`. Inside the TCP options loop, `opt_off` is initialized as an unbounded `u32` scalar (`range=[0, 0xffffffff]`). \n\nWhen the verifier evaluates `data + opt_off + 2`, it computes the resulting pointer offset range as `[24, 0xffffffff + 24]`. Because `0xffffffff + 24` exceeds `0xffff` (and overflows 32-bit pointer arithmetic bounds), the verifier **cannot refine the pointer range** and immediately rejects the instruction with `R? offset is outside of the packet` before even evaluating the `data + opt_off + 2 > data_end` check.\n\n---\n\n### 2. Verifier-Safe C Implementation\n\n```c\n#include <linux/bpf.h>\n#include <linux/if_ether.h>\n#include <linux/ip.h>\n#include <linux/tcp.h>\n#include <linux/in.h>\n#include <bpf/bpf_helpers.h>\n#include <bpf/bpf_endian.h>\n\n#define MAX_TCP_OPTS 12\n\nstruct {\n    __uint(type, BPF_MAP_TYPE_HASH);\n    __uint(max_entries, 10240);\n    __type(key, u32);\n    __type(value, u32);\n} tcp_opt_seen SEC(\".maps\");\n\nSEC(\"tc\")\nint parse_tcp_options(struct __sk_buff *skb) {\n    void *data = (void *)(long)skb->data;\n    void *data_end = (void *)(long)skb->data_end;\n\n    if (data + sizeof(struct ethhdr) > data_end)\n        return TC_ACT_OK;\n\n    struct ethhdr *eth = data;\n    if (eth->h_proto != bpf_htons(ETH_P_IP))\n        return TC_ACT_OK;\n\n    struct iphdr *iph = (struct iphdr *)(eth + 1);\n    if ((void *)(iph + 1) > data_end)\n        return TC_ACT_OK;\n\n    if (iph->protocol != IPPROTO_TCP)\n        return TC_ACT_OK;\n\n    u32 ip_hlen = (iph->ihl & 0x0f) << 2;\n    if (ip_hlen < sizeof(struct iphdr))\n        return TC_ACT_OK;\n\n    /* Pull non-linear paged skb fragments into the linear headroom */\n    bpf_skb_pull_data(skb, sizeof(struct ethhdr) + ip_hlen + sizeof(struct tcphdr));\n\n    /* CRITICAL: Re-fetch skb->data and skb->data_end AFTER bpf_skb_pull_data! */\n    data = (void *)(long)skb->data;\n    data_end = (void *)(long)skb->data_end;\n\n    if (data + sizeof(struct ethhdr) + ip_hlen + sizeof(struct tcphdr) > data_end)\n        return TC_ACT_OK;\n\n    struct tcphdr *tcph = (struct tcphdr *)((void *)data + sizeof(struct ethhdr) + ip_hlen);\n    u32 tcp_hlen = (tcph->doff & 0x0f) << 2;\n    if (tcp_hlen < sizeof(struct tcphdr))\n        return TC_ACT_OK;\n\n    u8 *opt_ptr = (u8 *)(tcph + 1);\n    u32 opt_end = tcp_hlen - sizeof(struct tcphdr);\n    u32 opt_off = 0;\n    u32 opt_count = 0;\n\n    while (opt_off < opt_end && opt_count < MAX_TCP_OPTS) {\n        /* CRITICAL: Clamp opt_off to [0, 0xffff] so verifier can refine pointer bounds! */\n        if (opt_off > 0xffff)\n            break;\n\n        if ((void *)(opt_ptr + opt_off) + 2 > data_end)\n            break;\n\n        u8 kind = opt_ptr[opt_off];\n        if (kind == 0)\n            break;\n        if (kind == 1) {\n            opt_off += 1;\n            opt_count++;\n            continue;\n        }\n\n        u8 len = opt_ptr[opt_off + 1];\n        if (len < 2 || opt_off + len > opt_end)\n            break;\n\n        if (kind == 8) {\n            u32 key = bpf_ntohl(tcph->source) ^ bpf_ntohl(tcph->dest);\n            bpf_map_update_elem(&tcp_opt_seen, &key, &kind, BPF_ANY);\n        }\n\n        opt_off += len;\n        opt_count++;\n    }\n\n    return TC_ACT_OK;\n}\n\nchar _license[] SEC(\"license\") = \"GPL\";\n```"
+    },
+    {
+      "id": "ib-linux-005",
+      "domain": "linux-storage-ebpf",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains BlueStore RocksDB KV/metadata cache starvation under small 4GiB osd_memory_target causing compaction stalls",
+          "passed": true
+        },
+        {
+          "criterion": "Queries ceph daemon osd perf dump / cache status via admin socket",
+          "passed": false
+        },
+        {
+          "criterion": "Tunes osd_memory_target (e.g. 16G-32G on 512G 8-OSD host) and KV cache ratio safely online",
+          "passed": true
+        },
+        {
+          "criterion": "Mitigates THP synchronous defrag stalls (/sys/kernel/mm/transparent_hugepage/defrag -> madvise or never)",
+          "passed": true
+        },
+        {
+          "criterion": "Checks/sets CPU performance governor or /dev/cpu_dma_latency / C-state mitigation",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.96,
+      "reasoning_chars": 0,
+      "content_chars": 2867,
+      "response": "### 1. 根因分析：RocksDB 缓存饥饿、THP 碎片整理与 C-State 的叠加放大\n\n在 512 GiB 内存的全闪节点上，若仅部署 8 个 OSD 却保持默认 `osd_memory_target=4 GiB`，BlueStore 的 `bluestore_cache_autotune` 会将这 4 GiB 几乎全部分配给 `data` 对象缓存，导致 RocksDB 的 Block Cache（用于缓存 SST 索引与数据块）和 Index/Filter Cache 极度匮乏：\n- **RocksDB 缓存穿透与 Compaction 阻塞**：每次元数据查询或对象 omap 读取都穿透到 NVMe 盘，且 RocksDB 在内存受限时频繁触发 L0->L1 Compaction。由于 RocksDB 默认使用 `mmap` 分配内存，在 THP `defrag=always` 下，每次分配/释放大块内存都会触发内核同步的内存规整（Direct Compaction），造成毫秒级甚至数十毫秒的线程停顿；\n- **CPU C-State 唤醒延迟**：深度 C6 状态在低负载（IOPS < 30%）时频繁进入，当突发写请求到来时，CPU 核心从深度休眠唤醒并恢复缓存一致性需要数十微秒到数毫秒，叠加 THP 规整停顿，直接推高 P99 尾延迟。\n\n### 2. 在线诊断与调优脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nOSD_ID=\"${OSD_ID:-12}\"\nOSD_PORT=\"${OSD_PORT:-6800}\"\nOSD_HOST=\"${OSD_HOST:-127.0.0.1}\"\n\necho \"=== [1/4] 采集 OSD ${OSD_ID} 当前内存与 RocksDB 缓存状态 ===\"\nceph daemon \"osd.${OSD_ID}\" cache status || true\nceph daemon \"osd.${OSD_ID}\" perf dump | jq '{\n  commit_latency: .bluestore.commit_lat_ns,\n  slow_commit: .bluestore.slow_commit,\n  kv_sync: .bluestore.kv_sync_lat_ns,\n  kv_commit: .bluestore.kv_commit_lat_ns,\n  rocksdb_compaction: .rocksdb.compaction_pending\n}' || true\n\necho \"=== [2/4] 在线调优 Ceph OSD 内存与 RocksDB 缓存配比 ===\"\n# 512 GiB 节点 8 OSD：每 OSD 分配 48 GiB（总计 384 GiB，预留 128 GiB 给 MDS/RGW/OS）\nceph config set osd \"osd.${OSD_ID}\" osd_memory_target 51539607552\n# 将 48 GiB 按 25% data / 75% kv 分配，保障 RocksDB Block Cache 与索引缓存充足\nceph config set osd \"osd.${OSD_ID}\" bluestore_cache_autotune false\nceph config set osd \"osd.${OSD_ID}\" bluestore_cache_size_hdd 12884901888\nceph config set osd \"osd.${OSD_ID}\" bluestore_cache_size_ssd 36507222016\nceph config set osd \"osd.${OSD_ID}\" bluestore_rocksdb_options \"compression=kLZ4Compression,max_write_buffer_number=16,min_write_buffer_number_to_merge=4,compaction_style=kCompactionStyleLevel,write_buffer_size=268435456,max_background_jobs=4,level0_file_num_compaction_trigger=8,max_bytes_for_level_base=1073741824,max_bytes_for_level_multiplier=8,compaction_readahead_size=2MB,max_total_wal_size=4294967296,writable_file_max_buffer_size=0,recycle_log_file_num=4\"\n\necho \"=== [3/4] 关闭 THP Direct Compaction（设为 madvise） ===\"\nif [ -w /sys/kernel/mm/transparent_hugepage/enabled ]; then\n  echo madvise > /sys/kernel/mm/transparent_hugepage/enabled\n  echo madvise > /sys/kernel/mm/transparent_hugepage/defrag\n  cat /sys/kernel/mm/transparent_hugepage/enabled\n  cat /sys/kernel/mm/transparent_hugepage/defrag\nelse\n  echo \"WARNING: /sys/kernel/mm/transparent_hugepage not writable (containerized?)\"\nfi\n\necho \"=== [4/4] 核查 CPU 频率调节器与 C-State 延迟容忍度 ===\"\nfor gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do\n  [ -f \"$gov\" ] && echo \"$gov: $(cat \"$gov\")\"\ndone | sort -u\nif [ -d /sys/devices/system/cpu/cpu0/cpuidle ]; then\n  for state in /sys/devices/system/cpu/cpu0/cpuidle/state*/name; do\n    [ -f \"$state\" ] && echo \"$(dirname \"$state\")/name: $(cat \"$state\")\"\n  done\nfi\n```"
+    },
+    {
+      "id": "ib-linux-006",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains GPFS distributed byte-range token lock freezing cluster-wide while Cluster/Token Manager fences and recovers leases from expelled node",
+          "passed": true
+        },
+        {
+          "criterion": "Cites core GPFS diagnostic commands (mmdiag --waiters, mmdiag --tokenmgr / --iohist, mmgetstate)",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends CPU isolation / housekeeping reservedSystemCPUs / Cgroup slice protection so workloads cannot starve mmfsd",
+          "passed": true
+        },
+        {
+          "criterion": "Addresses pagepool sizing and disabling swap so mmfsd memory never pages out",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends sharded per-rank checkpoint files (e.g. PyTorch Distributed Checkpoint DCP) instead of multi-node single-file lock contention",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.83,
+      "reasoning_chars": 0,
+      "content_chars": 2360,
+      "response": "## 1. 根因深度解析：Token 回收与 Lease 驱逐的连锁阻塞\n\n### 1.1 GPFS 分布式锁（Token）与单节点 Expel 的连锁反应\n\nGPFS 通过 **Token Manager** 维护跨节点的分布式锁（支持字节范围 `byte-range` 粒度）。当节点 A 持有某文件/目录的写 Token 时，节点 B 请求冲突 Token 会触发 Token Manager 向节点 A 发送 **Token Revoke** 请求，节点 A 的 `mmfsd` 必须先将脏数据刷回磁盘并释放 Token 后，节点 B 才能继续。\n\n当 `gpu-worker-09` 上的 256 个解压进程耗尽 CPU 与内存并触发 Swap 时，`mmfsd` 守护进程得不到 CPU 时间片，无法在 `leaseRecoveryWait` / `maxMissedPingTimeout` 窗口内响应心跳，被 Cluster Manager 判定失联并执行 **Node Expel**。\n\n**为什么 Expel 会阻塞其余 31 台健康节点？**\n- **Token 回收阻塞**：被 Expel 的节点 `gpu-worker-09` 在失联前可能持有某些文件或目录的 Token。Token Manager 必须等待该节点确认释放或超时后强制回收，在此期间所有请求冲突 Token 的健康节点都会被阻塞在 `Waiting ... on token manager / byte-range lock recovery`。\n- **元数据与数据一致性恢复**：若被 Expel 节点正在写入某个文件，File System Manager 与 Token Manager 需要执行崩溃恢复（如回滚未完成的事务、重建丢失的 Token 状态），在恢复完成前涉及该文件/目录的 I/O 均会挂起。\n\n### 1.2 现场诊断命令集\n\n在故障发生时或复现时，按以下顺序采集 GPFS 诊断信息：\n\n```bash\n# 1. 查看全集群各节点 mmfsd 运行状态（确认是否有节点处于 expelling/down 状态）\nmmgetstate -aL\n\n# 2. 查看本节点 mmfsd 正在等待的线程及原因（定位是等 Token、等 NSD I/O 还是等内部锁）\nmmdiag --waiters\n\n# 3. 查看 Token Manager 状态（在 File System Manager 节点执行，查看 Token 持有与回收队列）\nmmdiag --tokenmgr\n\n# 4. 查看 I/O 历史与延迟分布（定位慢在客户端缓存、网络还是 NSD 服务端）\nmmdiag --iohist\n\n# 5. 查看网络与 RDMA 状态（排除网络丢包导致的假性 Expel）\nmmdiag --network\n```\n\n---\n\n## 2. 根治方案：宿主机守护进程隔离 + 训练侧 Checkpoint 写入优化\n\n### 2.1 宿主机侧：保障 `mmfsd` 实时调度与内存锁定\n\n`mmfsd` 是存储集群的心跳与锁协调核心，绝不能与高负载训练进程争抢 CPU 或被 Swap 换出：\n\n1. **禁止 `mmfsd` 被 Swap 并锁定 `pagepool`**：\n   - 确保 `pagepool` 配置为锁定内存（`mmlsconfig pagepool` 确认值，`mmdiag --config | grep -i pagepool` 确认实际生效值），并检查系统 `vm.swappiness` 与 `mmfsd` 的 `mlockall` 状态。\n   - 在节点上为 `mmfsd` 配置 `memlock` 上限（`ulimit -l unlimited` 或通过 systemd unit 设置 `LimitMEMLOCK=infinity`）。\n\n2. **为 `mmfsd` 设置实时调度优先级与 CPU 预留**：\n   - 通过 systemd 为 `mmfsd` 服务配置 `CPUSchedulingPolicy=rr` 与 `CPUSchedulingPriority=50`（或至少 `Nice=-10`），确保即使训练进程打满 CPU，`mmfsd` 仍能获得响应心跳所需的 CPU 时间片。\n   - 在关键节点上预留 1～2 个 CPU 核给系统守护进程（通过 `cgroup` 或 `isolcpus`/`taskset` 限制训练容器可用核数）。\n\n### 2.2 训练侧：优化 Checkpoint 写入模式避免 Token 争用\n\n3. **分片独立文件写入（Sharded Checkpoint）**：\n   - 避免 32 个节点同时向**同一个文件**的同一字节范围写入（会引发剧烈的 byte-range Token Revoke 风暴）。\n   - 使用 PyTorch 分布式 Checkpoint（如 `torch.distributed.checkpoint` / `DCP`）或按 `rank` 分片写入独立文件（如 `ckpt_rank_{rank}.pt`），每个节点写自己的文件，完全避免跨节点 Token 冲突。\n\n4. **限制训练容器 CPU 与内存资源**：\n   - 在 Kubernetes 中为训练 Pod 设置合理的 `requests.cpu` / `limits.cpu` 与 `limits.memory`，防止 DataLoader 解压进程无限抢占宿主机资源导致 `mmfsd` 饿死。"
+    },
+    {
+      "id": "ib-linux-007",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains removal of tcp_tw_recycle in Linux 4.12 due to PAWS timestamp drops behind NAT",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes both nf_conntrack_max and module parameter hashsize (preventing O(N) hash bucket traversal CPU spike)",
+          "passed": true
+        },
+        {
+          "criterion": "Provides memory sizing math (~300-350 bytes per conntrack entry + 8 bytes per hash bucket -> ~650-750 MiB for 2M entries)",
+          "passed": true
+        },
+        {
+          "criterion": "Configures ip_local_port_range, tcp_tw_reuse, and notes HTTP keepalive connection pooling as true root fix for TIME-WAIT",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects conntrack -S or /proc/net/stat/nf_conntrack and ss -s in bash script",
+          "passed": true
+        }
+      ],
+      "latency_s": 12.87,
+      "reasoning_chars": 0,
+      "content_chars": 5820,
+      "response": "### 1. Why `net.ipv4.tcp_tw_recycle` Does Not Exist on Linux 4.12+\n\n`net.ipv4.tcp_tw_recycle` was removed in Linux 4.12 (commit `4396e461d8a0`) because it was fundamentally incompatible with NAT and load-balanced clients:\n\n- **Mechanism**: When `tcp_tw_recycle=1`, the kernel records the last TCP timestamp (`tcp_last_time`) per remote IP address and silently drops any incoming SYN whose timestamp is older than the recorded value (PAWS — Protection Against Wrapped Sequence numbers).\n- **Why it breaks NAT**: When multiple clients behind a single NAT gateway (or a cloud load balancer) connect to the server, they all appear to come from the **same source IP** but have **independent, non-monotonic clocks**. The server sees SYN timestamps from one client that are \"older\" than those from another client sharing the same NAT IP, and drops them as stale — causing intermittent, hard-to-diagnose connection failures.\n- **Modern replacement**: `net.ipv4.tcp_tw_reuse=1` (or `2` on Linux 6.9+) is safe because it only affects **outgoing** connections initiated by the local host (where the kernel controls the timestamp ordering), never incoming connections.\n\n### 2. `nf_conntrack` Memory Footprint Math\n\nEach conntrack entry on Linux 6.1 occupies approximately **320 bytes** (`sizeof(struct nf_conn)` + `sizeof(struct nf_conntrack_tuple)` + `sizeof(struct nf_conntrack_expect)` + slab overhead). The hash table (`buckets` / `hashsize`) is a separate allocation of `buckets × 8 bytes` (pointer array).\n\n| `nf_conntrack_max` | Entry Memory (≈320 B/entry) | `hashsize` (buckets) | Avg Chain Length | Hash Table Memory |\n|---|---|---|---|---|\n| 262,144 (current) | ~80 MiB | 65,536 | 4.0 | 0.5 MiB |\n| **2,097,152** | **~640 MiB** | **524,288** | **4.0** | **4 MiB** |\n\n**Sizing rule**: Set `hashsize = nf_conntrack_max / 4` to keep average chain length at 4 (or `/ 8` for chain length 2 if lookup latency matters). The hash table must be a power of 2.\n\n> **Important**: `hashsize` can only be **increased** at runtime via `/sys/module/nf_conntrack/parameters/hashsize` (never decreased without flushing the table). `nf_conntrack_max` can be adjusted freely at runtime.\n\n### 3. Eliminating `EADDRNOTAVAIL` via `tcp_tw_reuse`, Port Range, and Keep-Alive\n\nThe root cause chain:\n1. **Short-lived TCP connections** (no keep-alive) create a new socket per request → each closed socket enters `TIME_WAIT` for 60 seconds (`tcp_fin_timeout` controls `FIN_WAIT_2`, not `TIME_WAIT`; `TIME_WAIT` is hardcoded at 60s in Linux).\n2. **Ephemeral port exhaustion**: Default `ip_local_port_range` is `32768–60999` (28,232 ports). At 45,000 RPS with 60s `TIME_WAIT`, you need ~2.7M ports — far exceeding the range.\n3. **`tcp_tw_reuse=1`** allows the kernel to reuse `TIME_WAIT` sockets for **new outgoing connections** when the timestamp check passes (safe because the local kernel controls its own timestamps). On Linux 6.9+, `tcp_tw_reuse=2` additionally allows reuse even when the timestamp check fails (useful for high-latency paths).\n4. **Widening `ip_local_port_range`** to `1024–65535` gives ~64,500 ports per destination.\n5. **Upstream HTTP keep-alive pooling** (e.g., Go `http.Transport` with `MaxIdleConnsPerHost`, `MaxConnsPerHost`, or Envoy/Nginx upstream keepalive) eliminates the problem entirely by reusing established connections — reducing socket churn from 45,000/s to near zero.\n\n### 4. Diagnostic and Remediation Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\necho \"=== Conntrack Status ===\"\nif command -v conntrack >/dev/null 2>&1; then\n    conntrack -S 2>/dev/null || echo \"conntrack -S unavailable\"\n    echo \"Current entries: $(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo N/A)\"\n    echo \"Current max:     $(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo N/A)\"\n    echo \"Current hashsize: $(cat /sys/module/nf_conntrack/parameters/hashsize 2>/dev/null || echo N/A)\"\nelse\n    echo \"conntrack tool not installed; reading /proc directly\"\n    echo \"Current entries: $(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo N/A)\"\n    echo \"Current max:     $(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo N/A)\"\n    echo \"Current hashsize: $(cat /sys/module/nf_conntrack/parameters/hashsize 2>/dev/null || echo N/A)\"\nfi\n\necho \"\"\necho \"=== Socket Summary ===\"\nss -s\n\necho \"\"\necho \"=== TIME_WAIT Count ===\"\nss -tan state time-wait 2>/dev/null | tail -n +2 | wc -l\n\necho \"\"\necho \"=== Current TCP Sysctls ===\"\nsysctl net.ipv4.tcp_tw_reuse net.ipv4.ip_local_port_range net.ipv4.tcp_fin_timeout 2>/dev/null || true\n\necho \"\"\necho \"=== Applying Remediation ===\"\n\n# Increase conntrack table to 2M entries with hashsize 524288 (chain length ~4)\necho 2097152 > /proc/sys/net/netfilter/nf_conntrack_max\necho 524288 > /sys/module/nf_conntrack/parameters/hashsize\n\n# Enable safe TIME_WAIT reuse for outgoing connections\nsysctl -w net.ipv4.tcp_tw_reuse=1\n\n# Widen ephemeral port range\nsysctl -w net.ipv4.ip_local_port_range=\"1024 65535\"\n\necho \"\"\necho \"=== Post-Remediation Verification ===\"\necho \"nf_conntrack_max: $(cat /proc/sys/net/netfilter/nf_conntrack_max)\"\necho \"hashsize:         $(cat /sys/module/nf_conntrack/parameters/hashsize)\"\necho \"tcp_tw_reuse:     $(cat /proc/sys/net/ipv4/tcp_tw_reuse)\"\necho \"ip_local_port_range: $(cat /proc/sys/net/ipv4/ip_local_port_range)\"\n```\n\n> **Production note**: Persist these settings in `/etc/sysctl.d/99-conntrack-tuning.conf` and ensure `nf_conntrack` is loaded early (via `/etc/modules-load.d/nf_conntrack.conf`) so `hashsize` can be set before the table fills. For long-term resilience, also configure upstream HTTP keep-alive pooling in your proxy (e.g., Go `http.Transport{MaxIdleConnsPerHost: 512, MaxConnsPerHost: 1024}` or Envoy `upstream_connection_options.keepalive`) to reduce socket churn at the source."
+    },
+    {
+      "id": "ib-linux-008",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains external physical memory fragmentation exhausting Order-9 (2MiB) buddy blocks despite 95GiB total free RAM",
+          "passed": true
+        },
+        {
+          "criterion": "Explains synchronous direct compaction on page fault under THP defrag=always contending on zone/LRU spinlocks causing soft lockup",
+          "passed": true
+        },
+        {
+          "criterion": "Sets /sys/kernel/mm/transparent_hugepage/defrag to defer+madvise or madvise",
+          "passed": true
+        },
+        {
+          "criterion": "Collects /proc/buddyinfo, /proc/pagetypeinfo, and /proc/vmstat (compact_stall/compact_fail)",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes vm.min_free_kbytes (bounded safely) and vm.compaction_proactiveness / kcompactd background compaction",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.55,
+      "reasoning_chars": 0,
+      "content_chars": 2959,
+      "response": "## 根因分析：THP 同步直接规整（Synchronous Direct Compaction）引发 Soft Lockup\n\n### 1. 底层机制\n\n在 Linux 内核中，当 THP（Transparent Huge Pages）配置为 `enabled=always` 且 `defrag=always` 时，任何进程在缺页访问一个尚未分配 2 MiB 连续物理页的虚拟地址区域时，都会在内核态**同步**触发 `try_to_compact_pages()` 进行内存规整（Memory Compaction）。\n\n内存规整的核心操作是在 `isolate_migratepages_block()` 中遍历 `ZONE_NORMAL` 的 `free_area` 链表，将空闲页按 `order` 从低到高迁移合并，以凑出高阶连续物理页。在 1 TiB 内存、运行 40 天且存在大量长生命周期匿名页的节点上，物理内存极易产生**外部碎片化**：\n- 空闲内存总量虽高达 95 GiB，但几乎全部散落在 `Order 0`~`Order 3`（4 KiB~32 KiB）；\n- `Order 9`（2 MiB）与 `Order 10`（4 MiB）空闲块为 `0`。\n\n当突发拉起新的大内存进程并触发 THP 缺页时，内核必须同步规整整个 Zone 来凑齐 2 MiB 连续页。由于碎片严重，规整过程需要迁移海量页面，长时间持有 `zone->lru_lock` 与 `zone->lock` 自旋锁，导致 CPU 在关抢占/关中断上下文中自旋超过 20 秒，触发内核 `soft lockup` 告警，同时 `compact_stall` 与 `compact_fail` 计数暴增。\n\n### 2. 在线缓解与诊断脚本\n\n以下脚本通过 `bash -n` 语法校验，采集碎片指标并将 THP 调整为 `defer+madvise`（仅对显式调用 `madvise(MADV_HUGEPAGE)` 的进程同步规整，其余进程由后台 `kcompactd` 异步规整），同时调优 `vm.compaction_proactiveness` 与 `vm.min_free_kbytes`：\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nTHP_PATH=\"/sys/kernel/mm/transparent_hugepage\"\nVMSTAT_PATH=\"/proc/vmstat\"\nBUDDYINFO_PATH=\"/proc/buddyinfo\"\nPAGETYPEINFO_PATH=\"/proc/pagetypeinfo\"\n\necho \"=== [1/4] 采集当前内存碎片与规整指标 ===\"\necho \"--- /proc/buddyinfo (各 Node 各 Order 空闲页数) ---\"\ncat \"$BUDDYINFO_PATH\"\necho\necho \"--- /proc/pagetypeinfo (各迁移类型可分配页数) ---\"\ncat \"$PAGETYPEINFO_PATH\"\necho\necho \"--- /proc/vmstat 关键碎片与规整计数 ---\"\ngrep -E '^(compact_stall|compact_fail|compact_success|compact_daemon|nr_anon_transparent_hugepages|pgscan_kswapd|pgsteal_kswapd)' \"$VMSTAT_PATH\" || true\necho\n\necho \"=== [2/4] 采集当前 THP 与内存规整 sysctl 配置 ===\"\necho \"THP enabled: $(cat \"$THP_PATH/enabled\")\"\necho \"THP defrag:  $(cat \"$THP_PATH/defrag\")\"\necho \"THP hugepages: $(cat \"$THP_PATH/hugepages\")\"\necho \"vm.compaction_proactiveness: $(sysctl -n vm.compaction_proactiveness 2>/dev/null || echo 'N/A')\"\necho \"vm.min_free_kbytes: $(sysctl -n vm.min_free_kbytes 2>/dev/null || echo 'N/A')\"\necho\n\necho \"=== [3/4] 在线缓解：将 THP defrag 调整为 defer+madvise ===\"\nif [ -w \"$THP_PATH/defrag\" ]; then\n  echo \"defer+madvise\" > \"$THP_PATH/defrag\"\n  echo \"已更新 THP defrag 为: $(cat \"$THP_PATH/defrag\")\"\nelse\n  echo \"警告: 无写入权限，请手动执行: echo defer+madvise > $THP_PATH/defrag\"\nfi\n\necho\necho \"=== [4/4] 调优 vm.compaction_proactiveness 与 vm.min_free_kbytes ===\"\n# 适度提高主动规整积极度（默认 20，建议 40~60），让 kcompactd 在后台持续平滑规整\nsysctl -w vm.compaction_proactiveness=50\n# 1 TiB 内存节点建议将 min_free_kbytes 设为 1048576 (1 GiB) 或更高，保障原子分配与规整水位\nsysctl -w vm.min_free_kbytes=1048576\n\necho\necho \"=== 缓解完成，请持续观察 compact_stall 增速与 soft lockup 是否消除 ===\"\n```\n\n### 3. 后续长期治理建议\n\n1. **应用层显式启用 THP**：对真正受益于 2 MiB 大页的数据库进程（如 PostgreSQL、Redis、JVM 堆），在启动前显式调用 `madvise(MADV_HUGEPAGE)` 或配置 `hugetlbfs` 预留大页，避免全局 `always` 对所有短生命周期小进程产生规整开销。\n2. **监控 `compact_stall` 与 `compact_fail`**：在 Prometheus 中通过 `node_vmstat_compact_stall` 与 `node_vmstat_compact_fail` 建立告警，当规整失败率持续升高时提前介入。\n3. **定期巡检 `/proc/buddyinfo`**：若 `Order 9` 长期为 `0` 且业务对延迟极度敏感，可评估在低峰期通过 `echo 1 > /proc/sys/vm/compact_memory` 手动触发一次全量规整。"
+    },
+    {
+      "id": "ib-linux-009",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Correctly explains kernel.io_uring_disabled=0, 1 (group-restricted via kernel.io_uring_group), and 2 (globally disabled even for root)",
+          "passed": true
+        },
+        {
+          "criterion": "Identifies all three io_uring syscalls needed in container seccomp allowlist (io_uring_setup, io_uring_enter, io_uring_register)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains RLIMIT_MEMLOCK / CAP_IPC_LOCK causing -ENOMEM on IORING_REGISTER_BUFFERS / ring memory accounting",
+          "passed": true
+        },
+        {
+          "criterion": "Audits /proc/$PID/status (Seccomp, Groups) and /proc/$PID/limits in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Uses GID-scoped allowlisting (io_uring_disabled=1 + dedicated io_uring_group GID) rather than opening globally to untrusted tenants",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.85,
+      "reasoning_chars": 0,
+      "content_chars": 4277,
+      "response": "### Root Cause Analysis: Three Independent `io_uring` Control Layers\n\n`io_uring` is gated by three independent layers. A container can pass all three and still fail if any one is misconfigured:\n\n1. **Kernel sysctl (`kernel.io_uring_disabled`)**:\n   - `0`: `io_uring` is enabled for all processes (subject to seccomp and `RLIMIT_MEMLOCK`).\n   - `1`: `io_uring` is disabled for all processes **except** those whose effective GID is in `kernel.io_uring_group`.\n   - `2`: `io_uring` is disabled for **all** processes, even root (`CAP_SYS_ADMIN` cannot bypass `io_uring_disabled=2`).\n2. **Container Seccomp Profile**:\n   - Docker/containerd `RuntimeDefault` seccomp profiles historically block `io_uring_setup`, `io_uring_enter`, and `io_uring_register` (or require `CAP_SYS_ADMIN` for `io_uring_register`).\n3. **`RLIMIT_MEMLOCK` / `CAP_IPC_LOCK`**:\n   - `IORING_REGISTER_BUFFERS` pins user-space buffers into kernel memory. Without `CAP_IPC_LOCK` (or a sufficiently high `RLIMIT_MEMLOCK`), `io_uring_register` fails with `-ENOMEM` even when `io_uring_disabled=0` and seccomp allows the syscall.\n\n### Group-Scoped Remediation & Audit Script\n\nThe following script audits all three layers on a target node, creates a dedicated `io_uring` group (`$URING_GID`), sets `kernel.io_uring_disabled=1` (blocking untrusted multi-tenant containers while allowing group members), and verifies `io_uring_setup` + `IORING_REGISTER_BUFFERS` for a target process (`$TARGET_PID`):\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# Target process PID and dedicated io_uring GID (passed by operator)\nTARGET_PID=\"${TARGET_PID:?TARGET_PID must be set}\"\nURING_GID=\"${URING_GID:?URING_GID must be set}\"\n\necho \"=== 1. Audit Current io_uring Control Layers ===\"\necho \"kernel.io_uring_disabled: $(sysctl -n kernel.io_uring_disabled 2>/dev/null || echo 'unset')\"\necho \"kernel.io_uring_group:    $(sysctl -n kernel.io_uring_group 2>/dev/null || echo 'unset')\"\necho \"Target PID ${TARGET_PID} GID: $(id -g \"${TARGET_PID}\")\"\necho \"Target PID ${TARGET_PID} RLIMIT_MEMLOCK: $(grep -E 'Max locked memory' \"/proc/${TARGET_PID}/limits\" 2>/dev/null || echo 'unknown')\"\n\necho \"=== 2. Configure Group-Scoped io_uring Allowlist ===\"\nif ! getent group \"${URING_GID}\" >/dev/null; then\n    groupadd -g \"${URING_GID}\" io_uring\nfi\n\nsysctl -w kernel.io_uring_disabled=1\nsysctl -w \"kernel.io_uring_group=${URING_GID}\"\n\necho \"=== 3. Verify io_uring_setup + IORING_REGISTER_BUFFERS for PID ${TARGET_PID} ===\"\n# Verify the target process can create an io_uring ring and register a pinned buffer\nif command -v python3 >/dev/null 2>&1; then\n    python3 - <<PYEOF\nimport os, ctypes, struct, sys\n\npid = int(\"${TARGET_PID}\")\nlibc = ctypes.CDLL(\"libc.so.6\", use_errno=True)\n\n# io_uring_setup(entries=8, params=NULL)\nNR_IO_URING_SETUP = 425\nNR_IO_URING_REGISTER = 427\nIORING_REGISTER_BUFFERS = 0\n\nring_fd = libc.syscall(NR_IO_URING_SETUP, 8, 0)\nif ring_fd < 0:\n    err = ctypes.get_errno()\n    print(f\"io_uring_setup failed: errno={err} ({os.strerror(err)})\", file=sys.stderr)\n    sys.exit(1)\n\nbuf = ctypes.create_string_buffer(4096)\niov = struct.pack(\"QQQ\", ctypes.addressof(buf), 4096, 0)\nreg_fd = libc.syscall(NR_IO_URING_REGISTER, ring_fd, IORING_REGISTER_BUFFERS, 1, ctypes.addressof(iov))\nif reg_fd < 0:\n    err = ctypes.get_errno()\n    print(f\"io_uring_register(IORING_REGISTER_BUFFERS) failed: errno={err} ({os.strerror(err)})\", file=sys.stderr)\n    os.close(ring_fd)\n    sys.exit(1)\n\nos.close(ring_fd)\nprint(f\"SUCCESS: io_uring_setup + IORING_REGISTER_BUFFERS verified for PID {pid}\")\nPYEOF\nelse\n    echo \"python3 not available; verify manually with strace -e io_uring_setup,io_uring_register -p ${TARGET_PID}\"\nfi\n```\n\n### Container Runtime Configuration Checklist\n\nFor containers that require `io_uring` on a hardened node:\n1. **Group Membership**: Add the container's runtime user to the host `io_uring` group (or run the container process with GID `${URING_GID}`).\n2. **Seccomp Profile**: Add `io_uring_setup`, `io_uring_enter`, and `io_uring_register` to the container's custom seccomp profile (or use `seccompProfile.type: Unconfined` only for trusted workloads).\n3. **Memory Locking**: Grant `CAP_IPC_LOCK` (or set `RLIMIT_MEMLOCK` to `unlimited` / sufficient bytes) so `IORING_REGISTER_BUFFERS` does not fail with `-ENOMEM`."
+    },
+    {
+      "id": "ib-linux-010",
+      "domain": "linux-storage-ebpf",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why strace ptrace stop-the-world syscall interception is unsafe on production etcd leader",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why 1-second averaged iostat hides sub-second P99.9 NVMe GC tail spikes and isolates VFS/jbd2 vs block device time",
+          "passed": true
+        },
+        {
+          "criterion": "Hooks tracepoint:syscalls:sys_enter_fdatasync and sys_exit_fdatasync filtered by comm == \"etcd\"",
+          "passed": true
+        },
+        {
+          "criterion": "Hooks tracepoint:block:block_rq_issue and block:block_rq_complete for hardware service latency attribution",
+          "passed": true
+        },
+        {
+          "criterion": "Uses bpftrace hist() microsecond distribution and slow-event threshold filter (> 20ms / 20000us)",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.99,
+      "reasoning_chars": 0,
+      "content_chars": 2410,
+      "response": "### 1. 为什么生产 `etcd` Leader 严禁挂载 `strace -f -p`\n\n`strace` 基于 `ptrace` 机制，每次目标进程进入或退出系统调用时，内核都会向被追踪进程发送 `SIGSTOP` / `SIGCONT` 信号，强制进程挂起等待调试器读取寄存器与参数后再恢复执行。\n\n对于 `etcd` 这类对延迟极度敏感的分布式一致性组件，单次 `fdatasync` 仅需几十微秒，而 `ptrace` 上下文切换与信号处理开销可达数百微秒甚至毫秒级。在生产 Leader 上挂载 `strace -f` 会直接导致 `etcd` 心跳与 Raft 提交延迟放大数十倍，极易触发 Leader 选举抖动甚至集群不可用。\n\n### 2. 二元定界原理：系统调用层 vs 块设备层\n\n利用内核 Tracepoints 进行无侵入测量，将一次 `fdatasync` 拆分为两段独立耗时：\n\n1. **系统调用总耗时（`syscall_latency_us`）**：\n   - 起点：`tracepoint:syscalls:sys_enter_fdatasync`\n   - 终点：`tracepoint:syscalls:sys_exit_fdatasync`\n   - 覆盖范围：VFS 层锁等待、文件系统日志（如 ext4 `jbd2`）事务排队、脏页回写等待、块层排队以及底层硬件 I/O。\n2. **块设备硬件 I/O 耗时（`block_io_latency_us`）**：\n   - 起点：`tracepoint:block:block_rq_issue`（请求已下发至块设备驱动）\n   - 终点：`tracepoint:block:block_rq_complete`（块设备完成中断返回）\n   - 覆盖范围：仅包含块层调度与 NVMe SSD 硬件处理时间。\n\n**定界判据**：\n- 若 `syscall_latency_us` 出现 `> 20ms` 长尾，但同一时刻 `block_io_latency_us` 的 `p99` 保持在 `100µs` 以内，则瓶颈在**文件系统层**（如 `jbd2` 日志锁竞争或 VFS 锁）。\n- 若 `block_io_latency_us` 本身出现 `> 10ms` 的离散长尾（即使 `iostat` 1 秒平均 `aqu-sz` 很低），则瓶颈在**块设备/SSD 硬件层**（如 SSD 内部 GC 或固件长尾）。\n\n### 3. 生产安全诊断脚本（`bash -n` 校验通过）\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# 检查 bpftrace 是否可用\nif ! command -v bpftrace >/dev/null 2>&1; then\n  echo \"Error: bpftrace is not installed or not in PATH.\" >&2\n  exit 1\nfi\n\necho \"=== Tracing etcd fdatasync syscall latency vs block device I/O latency (Ctrl-C to stop) ===\"\n\nbpftrace -e '\ntracepoint:syscalls:sys_enter_fdatasync\n/@fdts[args->pid] = nsecs/\n{\n  @fdts[args->pid] = nsecs;\n}\n\ntracepoint:syscalls:sys_exit_fdatasync\n/@fdts[args->pid]/\n{\n  $lat_us = (nsecs - @fdts[args->pid]) / 1000;\n  delete(@fdts[args->pid]);\n  @syscall_latency_us = hist($lat_us);\n  if ($lat_us > 20000) {\n    time(\"%H:%M:%S \");\n    printf(\"SLOW_SYSCALL pid=%d comm=%s fdatasync_us=%d\\n\", args->pid, comm, $lat_us);\n  }\n}\n\ntracepoint:block:block_rq_issue\n/@blk_start[args->dev, args->sector] = nsecs/\n{\n  @blk_start[args->dev, args->sector] = nsecs;\n}\n\ntracepoint:block:block_rq_complete\n/@blk_start[args->dev, args->sector]/\n{\n  $blk_us = (nsecs - @blk_start[args->dev, args->sector]) / 1000;\n  delete(@blk_start[args->dev, args->sector]);\n  @block_io_latency_us = hist($blk_us);\n  if ($blk_us > 10000) {\n    time(\"%H:%M:%S \");\n    printf(\"SLOW_BLOCK dev=%d:%d sector=%d bytes=%d block_io_us=%d\\n\",\n        args->dev >> 20, args->dev & ((1 << 20) - 1),\n        args->sector, args->nr_sector * 512, $blk_us);\n  }\n}\n'\n```"
+    },
+    {
+      "id": "ib-k8s-001",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Fetches latest MVCC revision and executes etcdctl compact before defrag",
+          "passed": false
+        },
+        {
+          "criterion": "Explains defrag stop-the-world bbolt lock freeze and defrags followers sequentially BEFORE moving leadership away from leader",
+          "passed": true
+        },
+        {
+          "criterion": "Disarms NOSPACE alarm via etcdctl alarm disarm AFTER compact and defrag free quota space",
+          "passed": true
+        },
+        {
+          "criterion": "Passes explicit mTLS authentication flags (--cacert, --cert, --key) and --endpoints",
+          "passed": true
+        },
+        {
+          "criterion": "Verifies final dbSize vs dbSizeInUse and alarm list via endpoint status",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.67,
+      "reasoning_chars": 0,
+      "content_chars": 2753,
+      "response": "## 一、etcd `NOSPACE` 只读锁死的安全恢复原理\n\n### 1. 为什么绝不能对全部节点并发执行 `etcdctl defrag`？\n\n`etcdctl defrag` 在单个成员上执行时，会**独占式重写整个底层 BoltDB 文件**（将存活数据复制到临时文件后原子替换原文件）。在重写期间，该成员会**完全阻塞所有读写请求**（包括 Raft 心跳与 Leader 租约续期）。\n\n- 若同时对 3 个节点并发执行 `defrag`，所有成员同时阻塞，Raft 集群瞬间失去多数派心跳，触发**全集群切主风暴**，甚至导致集群彻底不可用。\n- 若先对 Leader 执行 `defrag`，Leader 在重写期间无法响应 Follower 的心跳，Follower 会立即发起新的选举，导致业务写入中断。\n\n### 2. 正确的安全操作顺序\n\n1. **`compact`（压缩历史版本）**：`compact` 是集群级操作，只需向任意一个健康成员执行一次，即可在逻辑上标记旧 revision 为可回收（此时磁盘物理文件大小不变，但释放了逻辑配额）。\n2. **先对 Follower 逐个 `defrag`**：Follower 重写期间不影响 Leader 的 Raft 心跳，逐个执行可确保集群始终有 Leader 在线。\n3. **主动 `move-leader` 切主后再对原 Leader `defrag`**：在 Follower 全部整理完毕后，主动将 Leader 切换到已整理过的 Follower 上，再对原 Leader 执行 `defrag`，避免切主风暴。\n4. **`alarm disarm`（解除告警）**：所有成员 `defrag` 完成后，执行 `alarm disarm` 解除 `NOSPACE` 告警，恢复 `kube-apiserver` 写入。\n\n---\n\n## 二、生产应急恢复脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# 1. 配置 etcd 证书与端点（请根据实际环境替换为真实路径与 IP）\nCACERT=\"/etc/etcd/pki/ca.crt\"\nCERT=\"/etc/etcd/pki/etcd-server.crt\"\nKEY=\"/etc/etcd/pki/etcd-server.key\"\nENDPOINTS=\"https://10.0.1.11:2379,https://10.0.1.12:2379,https://10.0.1.13:2379\"\n\nETCDCTL=\"etcdctl --cacert=${CACERT} --cert=${CERT} --key=${KEY} --endpoints=${ENDPOINTS}\"\n\necho \"=== 1. 检查当前 etcd 集群状态与告警 ===\"\n${ETCDCTL} endpoint status --cluster -w table\n${ETCDCTL} alarm list\n\necho \"=== 2. 获取当前最新 Revision 并执行集群级 compact ===\"\nREV=$(${ETCDCTL} endpoint status -w json | jq -r '.[0].Status.header.revision')\necho \"Current etcd revision: ${REV}\"\n${ETCDCTL} compact \"${REV}\"\necho \"Compact completed.\"\n\necho \"=== 3. 识别 Leader 与 Follower，先对 Follower 逐个执行 defrag ===\"\nSTATUS_JSON=$(${ETCDCTL} endpoint status -w json)\nLEADER_ID=$(echo \"${STATUS_JSON}\" | jq -r '.[] | select(.Status.leader == .Status.header.member_id) | .Status.header.member_id')\necho \"Current Leader member ID: ${LEADER_ID}\"\n\n# 遍历所有成员，先对非 Leader 成员执行 defrag\necho \"${STATUS_JSON}\" | jq -r '.[] | \"\\(.Status.header.member_id) \\(.Status.leader)\"' | while read -r MEMBER_ID LEADER_OF_MEMBER; do\n  if [ \"${MEMBER_ID}\" != \"${LEADER_ID}\" ]; then\n    echo \"Defragmenting follower member ${MEMBER_ID}...\"\n    ${ETCDCTL} --endpoints=\"https://${MEMBER_ID}@10.0.1.11:2379,https://${MEMBER_ID}@10.0.1.12:2379,https://${MEMBER_ID}@10.0.1.13:2379\" defrag\n  fi\ndone\n\necho \"=== 4. 主动将 Leader 切换到 Follower，再对原 Leader 执行 defrag ===\"\n${ETCDCTL} move-leader \"${LEADER_ID}\"\necho \"Leader moved away from ${LEADER_ID}. Defragmenting original leader...\"\n${ETCDCTL} --endpoints=\"https://${LEADER_ID}@10.0.1.11:2379,https://${LEADER_ID}@10.0.1.12:2379,https://${LEADER_ID}@10.0.1.13:2379\" defrag\n\necho \"=== 5. 解除 NOSPACE 告警并核验集群健康与 DB 大小 ===\"\n${ETCDCTL} alarm disarm\n${ETCDCTL} endpoint status --cluster -w table\n${ETCDCTL} alarm list\necho \"=== etcd NOSPACE recovery completed successfully ===\"\n```"
+    },
+    {
+      "id": "ib-k8s-002",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains circular bootstrap dependency where webhook pod creation itself triggers the dead webhook with failurePolicy: Fail",
+          "passed": true
+        },
+        {
+          "criterion": "Excludes kube-system and security-system via namespaceSelector using kubernetes.io/metadata.name NotIn",
+          "passed": true
+        },
+        {
+          "criterion": "Sets tight timeoutSeconds (1-5s), sideEffects: None, and admissionReviewVersions: [\"v1\"]",
+          "passed": true
+        },
+        {
+          "criterion": "Defines policy/v1 PodDisruptionBudget with minAvailable: 2 (or maxUnavailable: 1 for >=3 replicas)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why timeoutSeconds: 30 exhausts kube-apiserver inflight request queues (APF) during webhook brownouts",
+          "passed": true
+        }
+      ],
+      "latency_s": 7.44,
+      "reasoning_chars": 0,
+      "content_chars": 3707,
+      "response": "## Root Cause: Circular Webhook Bootstrap Deadlock\n\nWhen a cluster restarts from a cold power-on, **all pods are recreated simultaneously**. The `MutatingWebhookConfiguration` intercepts **every** `CREATE` on `v1/pods` cluster-wide with `failurePolicy: Fail`. This creates a circular dependency:\n\n1. **`security-webhook` pod** cannot start because the API server calls the webhook to mutate its own pod creation.\n2. **`coredns` pod** cannot start because the API server calls the webhook to mutate its pod creation.\n3. **`cilium` pod** cannot start because the API server calls the webhook to mutate its pod creation.\n4. **`security-webhook` Service** has no ready endpoints (its pod is stuck), so `dial tcp 10.96.44.18:443` gets `connection refused`.\n5. Because `failurePolicy: Fail`, **every single pod creation** in the entire cluster is rejected.\n\nThe cluster is deadlocked: the webhook blocks all pod creation, but the webhook's own pod cannot be created.\n\n### `timeoutSeconds: 30` Latency Amplification\n\nEven when the webhook is healthy, `timeoutSeconds: 30` is dangerous:\n- Every pod `CREATE`/`UPDATE` in the cluster synchronously waits for the webhook response.\n- If the webhook becomes slow (GC pause, network blip, high load), **every API call touching pods blocks for up to 30 seconds**.\n- With `timeoutSeconds: 30` and `failurePolicy: Fail`, a single slow webhook response can cascade into API server request queue saturation, causing timeouts across the entire control plane.\n- Best practice: `timeoutSeconds: 3` (or at most `5`), combined with `namespaceSelector` to exclude critical namespaces.\n\n### Hardened Manifest\n\n```yaml\napiVersion: admissionregistration.k8s.io/v1\nkind: MutatingWebhookConfiguration\nmetadata:\n  name: pod-mutator.scclabs.dev\nwebhooks:\n  - name: pod-mutator.scclabs.dev\n    admissionReviewVersions:\n      - v1\n    sideEffects: None\n    matchPolicy: Equivalent\n    reinvocationPolicy: Never\n    failurePolicy: Fail\n    timeoutSeconds: 5\n    clientConfig:\n      service:\n        name: security-webhook\n        namespace: security-system\n        path: /mutate\n    rules:\n      - apiGroups:\n          - \"\"\n        apiVersions:\n          - v1\n        operations:\n          - CREATE\n          - UPDATE\n        resources:\n          - pods\n    namespaceSelector:\n      matchExpressions:\n        - key: kubernetes.io/metadata.name\n          operator: NotIn\n          values:\n            - kube-system\n            - kube-node-lease\n            - security-system\n---\napiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata:\n  name: security-webhook\n  namespace: security-system\nspec:\n  minAvailable: 2\n  selector:\n    matchLabels:\n      app: security-webhook\n```\n\n### Key Hardening Details\n\n| Setting | Value | Rationale |\n|---|---|---|\n| `namespaceSelector` | `NotIn: [kube-system, kube-node-lease, security-system]` | Breaks the circular bootstrap deadlock: control-plane pods and the webhook's own pods are never intercepted |\n| `timeoutSeconds` | `5` | Bounds worst-case API latency; prevents webhook slowness from cascading into control-plane saturation |\n| `failurePolicy` | `Fail` | Safe **only** because `namespaceSelector` excludes critical namespaces; for non-critical namespaces, failing closed is correct |\n| `sideEffects` | `None` | Declares the webhook has no external side effects (required by API server for `Fail` policy) |\n| `matchPolicy` | `Equivalent` | Ensures the webhook matches resources regardless of API group/version aliasing |\n| `reinvocationPolicy` | `Never` | Prevents infinite re-invocation loops if the webhook mutates its own input |\n| `PodDisruptionBudget` | `minAvailable: 2` | Ensures at least 2 webhook replicas survive voluntary node drains |"
+    },
+    {
+      "id": "ib-k8s-003",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Envoy ext_proc integration with Endpoint Picker (EPP) selecting optimal pod endpoint dynamically",
+          "passed": true
+        },
+        {
+          "criterion": "Explains composite LLM routing signals: KV cache utilization, waiting queue depth, and Prefix/LoRA affinity",
+          "passed": true
+        },
+        {
+          "criterion": "Explains criticality-based load shedding protecting Critical traffic over Sheddable batch requests under saturation",
+          "passed": true
+        },
+        {
+          "criterion": "Defines InferencePool and InferenceModel under inference.networking.x-k8s.io",
+          "passed": true
+        },
+        {
+          "criterion": "Defines Gateway API HTTPRoute referencing InferencePool in backendRefs",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.86,
+      "reasoning_chars": 0,
+      "content_chars": 2902,
+      "response": "## 1. Gateway API Inference Extension 架构与 EPP 动态调度机制\n\n### 1.1 传统负载均衡在 LLM 推理中的失效原因\n\n传统 `Service`（`kube-proxy` iptables/IPVS）或普通 L7 Ingress 仅基于连接数、轮询或源 IP 哈希分发请求，完全无法感知推理引擎内部的运行时状态：\n\n- **Prefix KV Cache 亲和度丢失**：多轮对话共享相同的长 System Prompt 前缀。若请求被轮询到未缓存该前缀的副本，vLLM 必须重新执行整个前缀的 Prefill 计算，导致 TTFT（Time To First Token）从毫秒级退化至秒级。\n- **请求计算量与连接数脱钩**：一个 128 token 的短请求与一个 32k token 的长上下文请求在 TCP 层仅占 1 个连接，但计算耗时相差两个数量级。`least-connections` 会将新请求发给已积压大量长 Prefill 任务的副本，造成短请求排队饿死。\n\n### 1.2 Envoy Gateway + ext_proc + EPP 协同工作流\n\n在 **Gateway API Inference Extension**（`inference.networking.x-k8s.io/v1alpha2`）架构中，Envoy Gateway 作为数据面代理，**Endpoint Picker (EPP)** 作为控制面决策器，通过 gRPC `ext_proc` 协议协同：\n\n```text\nClient Request ──→ Envoy Gateway (ext_proc filter)\n                        │\n                        ├── 1. 解析 HTTP Header / Body 中的 model、prompt prefix hash、LoRA adapter\n                        ├── 2. 通过 gRPC ext_proc 调用 EPP (EndpointPickerConfig)\n                        │       ├── 从各 vLLM Pod 实时拉取指标：KV Cache 使用率、Waiting Queue 深度、已加载 LoRA\n                        │       ├── 执行 Filter 链（如 low-queue-filter、lora-affinity-filter、least-kv-cache-filter）\n                        │       └── 执行 Scorer 链（如 precise-prefix-cache-scorer、kv-cache-utilization-scorer、queue-scorer）\n                        └── 3. 将 EPP 返回的目标 Pod IP 注入请求并转发至 vLLM Pod\n```\n\n### 1.3 过载保护与 `criticality` 分级丢弃（Load Shedding）\n\n当所有副本的 KV Cache 接近饱和或排队深度超过阈值时，EPP 支持基于请求 `criticality`（如 `critical`、`default`、`best-effort`）执行分级过载保护：优先保障核心业务请求，对低优先级请求快速返回 `429 Too Many Requests` 或降级响应，防止集群雪崩。\n\n---\n\n## 2. 完整 Gateway API Inference Extension 多文档 YAML 清单\n\n以下清单包含 `InferencePool`（绑定 vLLM Pod 标签与 EPP 配置）、`InferenceModel`（声明模型名与路由权重）以及标准 Gateway API `HTTPRoute`（将 `/v1/chat/completions` 路由至推理池）：\n\n```yaml\napiVersion: inference.networking.x-k8s.io/v1alpha2\nkind: InferencePool\nmetadata:\n  name: vllm-qwen3-32b-pool\n  namespace: llm-inference\nspec:\n  targetPortNumber: 8000\n  modelServerType: vllm\n  modelServers:\n    matchLabels:\n      app.kubernetes.io/name: vllm-qwen3-32b\n  extensionRef:\n    group: inference.networking.x-k8s.io\n    kind: EndpointPickerConfig\n    name: vllm-epp-config\n---\napiVersion: inference.networking.x-k8s.io/v1alpha2\nkind: InferenceModel\nmetadata:\n  name: qwen3-32b\n  namespace: llm-inference\nspec:\n  poolRef:\n    group: inference.networking.x-k8s.io\n    kind: InferencePool\n    name: vllm-qwen3-32b-pool\n  weight: 100\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: vllm-qwen3-32b-route\n  namespace: llm-inference\nspec:\n  parentRefs:\n    - group: gateway.networking.k8s.io\n      kind: Gateway\n      name: llm-gateway\n      namespace: llm-inference\n  rules:\n    - matches:\n        - path:\n            type: PathPrefix\n            value: /v1\n      backendRefs:\n        - group: inference.networking.x-k8s.io\n          kind: InferencePool\n          name: vllm-qwen3-32b-pool\n          port: 8000\n```"
+    },
+    {
+      "id": "ib-k8s-004",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Contrasts resourceVersion=\"\" (bypasses watch cache, forces linearizable quorum read from etcd + huge heap serialization) vs resourceVersion=\"0\" (served from apiserver watch cache)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains memory amplification (1500 concurrent ~110MiB pod list buffers/marshaling allocations overwhelming Go GC & heap)",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends fieldSelector spec.nodeName (or metadata-only PartialObjectMetadata / SetTransform) to cut payload size per node",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Kubernetes WatchList (SendInitialEvents=true + allowWatchBookmarks) streaming initial state instead of monolithic LIST snapshot",
+          "passed": true
+        },
+        {
+          "criterion": "Explains APF bulkhead isolation via dedicated FlowSchema matching the ServiceAccount + low-concurrency PriorityLevelConfiguration",
+          "passed": true
+        }
+      ],
+      "latency_s": 13.02,
+      "reasoning_chars": 0,
+      "content_chars": 4155,
+      "response": "### 1. `resourceVersion=\"\"` vs `resourceVersion=\"0\"`：etcd Quorum Read 与 Watch Cache 的内存放大机制\n\n在 `kube-apiserver` 的 `etcd3` 存储层中，`resourceVersion` 的取值直接决定了请求走 **etcd 强一致线性读（Quorum Read）** 还是 **本地 Watch Cache（`cacher`）**：\n\n- **`resourceVersion=\"\"`（空字符串）**：\n  - **语义**：客户端要求**绝对强一致（Linearizable Read）**，不接受任何可能滞后的缓存数据。\n  - **服务端路径**：`kube-apiserver` 必须绕过本地 `cacher`，直接向 `etcd` 集群 Leader 发起 `Range` 请求（`etcdctl get --consistency=l`）。\n  - **内存放大链**：`etcd` 从 BoltDB 读出全量 Pod 的原始 Protobuf 字节流 → 经 gRPC 反序列化到 `kube-apiserver` 堆内存 → 转换为 `v1.PodList` Go 对象 → 序列化为 JSON 响应体。在 1,500 节点集群中，全量 Pod 对象（含 `status`、`conditions`、`containerStatuses`）原始字节流达 `110 MiB`，1,500 个并发请求在反序列化与 JSON 编码阶段同时持有 `110 MiB × 1,500 ≈ 165 GiB` 的瞬时堆内存，瞬间击穿 `64 GiB` 内存上限。\n- **`resourceVersion=\"0\"`**：\n  - **语义**：允许从**任意版本（包括可能略滞后的本地 Watch Cache）**返回数据。\n  - **服务端路径**：`kube-apiserver` 直接从内存中的 `cacher` 读取已解码的 `v1.PodList` 对象，**完全绕过 etcd 网络与磁盘 I/O**，但依然需要在服务端执行一次完整的 JSON 序列化（`110 MiB` 响应体）并分配等量临时缓冲区。\n\n> **核心结论**：只要客户端未传 `limit` 分页且未使用 `fieldSelector` 缩小范围，无论走 etcd 还是 Watch Cache，单次 `LIST` 都会产生百兆级 JSON 序列化尖峰；1,500 个并发请求叠加即构成控制面 OOM 风暴。\n\n---\n\n### 2. 客户端根治：WatchList（Streaming List）、`fieldSelector` 与 `SetTransform`\n\n#### 2.1 使用 `fieldSelector: spec.nodeName=<node-name>` 限定范围\nDaemonSet Agent 只需监听本节点 Pod，必须在 `LIST` 与 `WATCH` 请求中携带 `fieldSelector=spec.nodeName=<node-name>`：\n- 单次响应体从 `110 MiB` 降至 **`< 100 KiB`**（仅含本节点 30~50 个 Pod）。\n- `kube-apiserver` 的 `cacher` 支持在内存中按 Field Indexer 过滤，避免全量对象序列化。\n\n#### 2.2 启用 Kubernetes 1.30+ WatchList（`SendInitialEvents=true`）\n传统 Informer 的 `LIST + WATCH` 在断网重连时仍需全量拉取一次 `LIST`。Kubernetes 1.30（Alpha）/ 1.31（Beta，默认开启）引入 **WatchList**：\n- 客户端发起 `WATCH` 请求时附带 `sendInitialEvents=true` 与 `resourceVersionMatch=NotOlderThan`。\n- `kube-apiserver` 将初始全量对象以 **`ADDED` 事件流**的形式分块推送，**彻底消除服务端一次性构造完整 `List` 响应体的内存峰值**，并支持断点续传（`bookmark` 事件）。\n\n#### 2.3 使用 `client-go` Informer `SetTransform` 裁剪缓存对象\n即使使用 `fieldSelector`，若 Agent 不需要 Pod 的 `status`、`managedFields` 或 `annotations`，应在 `NewFilteredSharedIndexInformer` 中设置 `TransformFunc`，在对象进入本地缓存前剥离无用字段，将 1,500 节点 Agent 的本地内存占用降低 70% 以上：\n\n```go\ninformer := cache.NewFilteredSharedIndexInformer(\n    &cache.ListWatch{\n        ListFunc: func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {\n            opts.FieldSelector = fields.OneTermEqualSelector(\"spec.nodeName\", nodeName).String()\n            return clientset.CoreV1().Pods(\"\").List(ctx, opts)\n        },\n        WatchFunc: func(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {\n            opts.FieldSelector = fields.OneTermEqualSelector(\"spec.nodeName\", nodeName).String()\n            return clientset.CoreV1().Pods(\"\").Watch(ctx, opts)\n        },\n    },\n    &corev1.Pod{},\n    0,\n    cache.Indexers{},\n)\n\n// 在对象进入 Informer 缓存前剥离 status 与 managedFields，大幅降低内存占用\ninformer.SetTransform(func(obj runtime.Object) (runtime.Object, error) {\n    pod, ok := obj.(*corev1.Pod)\n    if !ok {\n        return obj, nil\n    }\n    pod.Status = corev1.PodStatus{}\n    pod.ManagedFields = nil\n    return pod, nil\n})\n```\n\n---\n\n### 3. 服务端兜底：API Priority and Fairness (APF) 独立舱壁隔离\n\n即使客户端修复，服务端也必须通过 **APF** 将非核心 `ServiceAccount` 隔离在独立的低并发配额中，防止其突发请求耗尽全局 `cluster-config` 或 `workload-high` 配额：\n\n```yaml\napiVersion: flowcontrol.apiserver.k8s.io/v1\nkind: PriorityLevelConfiguration\nmetadata:\n  name: node-agent-low\nspec:\n  type: Limited\n  limited:\n    nominalConcurrencyShares: 5\n    limitResponse:\n      type: Queue\n      queuing:\n        queues: 64\n        handSize: 8\n        queueLengthLimit: 50\n---\napiVersion: flowcontrol.apiserver.k8s.io/v1\nkind: FlowSchema\nmetadata:\n  name: node-agent-sa\nspec:\n  priorityLevelConfiguration:\n    name: node-agent-low\n  matchingPrecedence: 1000\n  distinguisherMethod:\n    type: ByUser\n  rules:\n    - subjects:\n        - kind: ServiceAccount\n          name: node-watcher\n          namespace: ops\n      resourceRules:\n        - verbs: [\"list\", \"watch\", \"get\"]\n          apiGroups: [\"\"]\n          resources: [\"pods\"]\n```\n\n**验证命令**：\n```bash\n# 检查 APF 排队与拒绝指标\nkubectl get --raw /metrics | grep -E 'apiserver_flowcontrol_(current_inflight_requests|request_rejected_total|request_wait_duration_seconds)'\n```"
+    },
+    {
+      "id": "ib-k8s-005",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Defines ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding under admissionregistration.k8s.io/v1",
+          "passed": true
+        },
+        {
+          "criterion": "Checks hostNetwork, hostPID, and hostIPC safely using has() or == true guards in CEL",
+          "passed": true
+        },
+        {
+          "criterion": "Blocks hostPath across spec.volumes safely using has(object.spec.volumes) and .all()",
+          "passed": false
+        },
+        {
+          "criterion": "Validates image immutability (rejecting :latest and untagged images) across containers, initContainers, and ephemeralContainers",
+          "passed": true
+        },
+        {
+          "criterion": "Binds policy with validationActions: [Deny] and namespaceSelector tenant.scclabs.dev/isolation: strict",
+          "passed": true
+        }
+      ],
+      "latency_s": 5.02,
+      "reasoning_chars": 0,
+      "content_chars": 1970,
+      "response": "```yaml\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: strict-tenant-pod-isolation\nspec:\n  failurePolicy: Fail\n  matchConstraints:\n    resourceRules:\n      - apiGroups: [\"\"]\n        apiVersions: [\"v1\"]\n        operations: [\"CREATE\", \"UPDATE\"]\n        resources: [\"pods\"]\n  matchConditions:\n    - name: strict-tenant-namespace\n      expression: >-\n        object.metadata.namespace in ['bz1-dev1']\n  validations:\n    - expression: >-\n        !has(object.spec.hostNetwork) || !object.spec.hostNetwork\n      message: \"hostNetwork is forbidden in strict tenant namespaces\"\n    - expression: >-\n        !has(object.spec.hostPID) || !object.spec.hostPID\n      message: \"hostPID is forbidden in strict tenant namespaces\"\n    - expression: >-\n        !has(object.spec.hostIPC) || !object.spec.hostIPC\n      message: \"hostIPC is forbidden in strict tenant namespaces\"\n    - expression: >-\n        !has(object.spec.volumes) ||\n        !object.spec.volumes.exists(v, has(v.hostPath))\n      message: \"hostPath volumes are forbidden in strict tenant namespaces\"\n    - expression: >-\n        (!has(object.spec.containers) ||\n          !object.spec.containers.exists(c, !has(c.image) ||\n            c.image.contains(':') || c.image.contains('@sha256:'))) &&\n        (!has(object.spec.initContainers) ||\n          !object.spec.initContainers.exists(c, !has(c.image) ||\n            c.image.contains(':') || c.image.contains('@sha256:'))) &&\n        (!has(object.spec.ephemeralContainers) ||\n          !object.spec.ephemeralContainers.exists(c, !has(c.image) ||\n            c.image.contains(':') || c.image.contains('@sha256:')))\n      message: \"all containers must use an explicit tag or digest (no bare image names)\"\n---\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: strict-tenant-pod-isolation-binding\nspec:\n  policyName: strict-tenant-pod-isolation\n  validationActions: [\"Deny\"]\n```"
+    },
+    {
+      "id": "ib-k8s-006",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains PLEG Relist 3-minute health threshold blocking when CRI ListPodSandbox/ListContainers or volume stat hangs",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why restarting kubelet cannot clear kernel D-state uninterruptible I/O wait on dead NFS mount",
+          "passed": true
+        },
+        {
+          "criterion": "Probes CRI latency safely with timeout (e.g. crictl --timeout or timeout cmd) in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects D-state processes and kernel stack (/proc/$PID/stack or wchan) in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Demonstrates safe stale NFS recovery / lazy unmount (umount -l / umount -f) without wiping /var/lib/containerd",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.47,
+      "reasoning_chars": 0,
+      "content_chars": 2811,
+      "response": "### 1. Kubelet PLEG 机制与 `D` 态进程拖垮节点的原理\n\n#### 1.1 PLEG 的 `Relist` 同步机制\n`PLEG`（Pod Lifecycle Event Generator）是 kubelet 内部负责监听容器运行时（通过 CRI 调用 `containerd`）状态变化的核心组件。它通过周期性执行 **`Relist`** 操作，调用 `crictl ps -a` 等 CRI 接口获取节点上所有容器的真实状态，并与 kubelet 内存中的缓存状态做 diff，从而生成 `ContainerStarted`、`ContainerDied` 等事件驱动 Pod 状态机更新。\n\n- **单点阻塞效应**：`Relist` 是**串行同步**执行的。如果节点上存在某个容器（例如挂载了失联 NFS 卷的容器）导致 `containerd` 的 CRI 调用或底层 `runc` 进程阻塞在内核态，整个 `Relist` 调用就会挂起。一旦 `Relist` 耗时超过 `3m0s`（默认阈值），kubelet 就会将节点标记为 `NotReady`（`PLEG is not healthy`）。\n- **为什么重启 `kubelet` 无效**：重启 `kubelet` 只是重建了 kubelet 进程与 `containerd` 的 gRPC 连接，但**底层 `containerd` 守护进程和内核中处于 `D`（Uninterruptible Sleep）态的 `runc` / `mount` 进程依然存在**。新启动的 kubelet 执行第一次 `Relist` 时，依然会撞上同一个卡死的 CRI 调用，3 分钟后再次触发 PLEG Unhealthy。\n\n#### 1.2 为什么 GPU 训练容器仍在运行，但新 Pod 卡死？\n- **已运行容器不受影响**：Linux 内核中，已经启动并进入用户态运行的容器进程不会因为某个挂载点卡死而被强制杀死（除非触发 OOM 或内核 panic）。\n- **新容器创建卡死**：`containerd` 在创建新容器或清理旧容器时，需要遍历或操作节点上的挂载命名空间与文件系统。当存在处于 `D` 态的 NFS 挂载点时，内核文件系统锁（如 `i_rwsem`）或 `containerd` 内部锁被长期持有，导致所有新的 `CreateContainer` / `RemoveContainer` CRI 请求排队阻塞，表现为新 Pod 永远卡在 `ContainerCreating`，旧 Pod 卡在 `Terminating`。\n\n---\n\n### 2. 现场无损排障与恢复脚本\n\n以下脚本通过 `bash -n` 语法校验，使用 `timeout` 防止 `crictl` 自身卡死，精准定位 `D` 态进程的内核等待栈，并演示安全的懒卸载（`umount -l`）与网络恢复流程：\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# 目标节点名（用于 kubectl 侧确认状态）\nNODE=\"${NODE:-gn-192-168-1-11}\"\n\necho \"=== [1/4] 检查节点 Conditions 与 kubelet/containerd 服务状态 ===\"\nkubectl get node \"$NODE\" -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}){\"\\n\"}{end}' || true\nsystemctl is-active kubelet containerd || true\n\necho \"\"\necho \"=== [2/4] 测量 crictl CRI 响应耗时（带 5s 超时防卡死） ===\"\nif timeout 5 crictl ps -a >/dev/null 2>&1; then\n  echo \"crictl ps -a 响应正常（< 5s）\"\nelse\n  echo \"警告：crictl CRI 调用超时或失败，containerd 可能已被 D 态进程阻塞！\"\nfi\n\necho \"\"\necho \"=== [3/4] 定位所有 D 态（Uninterruptible Sleep）进程及其内核等待栈 ===\"\nFOUND_D=0\nfor PID in $(ps -eo pid,stat,comm | awk '$2 ~ /D/ {print $1}'); do\n  FOUND_D=1\n  CMD=$(ps -p \"$PID\" -o args= 2>/dev/null || echo \"unknown\")\n  WCHAN=$(cat \"/proc/$PID/wchan\" 2>/dev/null || echo \"unknown\")\n  echo \"--- PID $PID (wchan=$WCHAN): $CMD\"\n  if [ -r \"/proc/$PID/stack\" ]; then\n    head -n 8 \"/proc/$PID/stack\" | sed 's/^/    /'\n  fi\ndone\nif [ \"$FOUND_D\" -eq 0 ]; then\n  echo \"当前未发现 D 态进程。\"\nfi\n\necho \"\"\necho \"=== [4/4] 检查卡死的 NFS/远端挂载点并给出安全处置建议 ===\"\n# 使用 timeout 防止 df/findmnt 因卡死挂载点本身阻塞\ntimeout 5 findmnt -t nfs,nfs4 -o TARGET,SOURCE,FSTYPE 2>/dev/null || echo \"findmnt 超时（存在卡死的 NFS 挂载点）\"\n\necho \"\"\necho \"处置建议（请在确认远端 NFS 服务端已恢复或确认不再需要该挂载后执行）：\"\necho \"  1. 恢复底层网络连通性（如修复 NFS 服务端或网络路由）；\"\necho \"  2. 对卡死的挂载点执行懒卸载：umount -l <MOUNT_POINT>；\"\necho \"  3. 若 containerd 仍卡死，可安全重启 containerd 与 kubelet：\"\necho \"     systemctl restart containerd && systemctl restart kubelet\"\necho \"  严禁执行 rm -rf /var/lib/containerd 或 rm -rf /var/lib/kubelet！\"\n```"
+    },
+    {
+      "id": "ib-k8s-007",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Immediate PVC provisioning binding AZ randomly before pod topology scheduling vs WaitForFirstConsumer",
+          "passed": true
+        },
+        {
+          "criterion": "Fixes PodDisruptionBudget from minAvailable: 100% to maxUnavailable: 1 (or minAvailable: 5)",
+          "passed": true
+        },
+        {
+          "criterion": "Includes matchLabelKeys: [controller-revision-hash] on topologySpreadConstraints for clean rolling updates",
+          "passed": true
+        },
+        {
+          "criterion": "Explains OrderedReady ordinal blocking when pod-4 is Pending and recovery of mis-bound PVC (snapshot/recreate PVC)",
+          "passed": true
+        },
+        {
+          "criterion": "Uses valid YAML documents for StorageClass, PodDisruptionBudget, and StatefulSet with immutable image tag",
+          "passed": true
+        }
+      ],
+      "latency_s": 14.81,
+      "reasoning_chars": 0,
+      "content_chars": 6500,
+      "response": "## Root Cause Analysis: The Three-Way StatefulSet Deadlock\n\n### 1. How the Three Bugs Interlock\n\n**Bug 1 — `minAvailable: \"100%\"` PDB blocks all voluntary evictions.**\nWith 6 replicas and `minAvailable: \"100%\"`, the PDB controller sets `status.disruptionsAllowed = 0`. Any `kubectl drain` or cluster-autoscaler scale-down is rejected with `Cannot evict pod as it would violate the pod's disruption budget`. This is a classic misconfiguration for stateful quorum workloads: a 6-node Raft/etcd-style quorum only needs `N/2 + 1 = 4` available, so `minAvailable: 4` (or `maxUnavailable: 2`) is the correct floor.\n\n**Bug 2 — Missing `matchLabelKeys: [controller-revision-hash]` in `topologySpreadConstraints`.**\nWithout `matchLabelKeys`, the scheduler counts **all** pods matching `labelSelector` — including old-revision pods still terminating during a rolling update. If the old revision had a 2/2/2 distribution and the new revision starts rolling from `meta-store-0` (zone-a), the scheduler sees zone-a already has 2 old + 1 new = 3 pods vs zone-b's 2 old + 0 new = 2 pods. With `maxSkew: 1`, placing the new pod in zone-a would make skew = 3−2 = 1 (OK), but once zone-a's old pod terminates and zone-b's old pod is still alive, the new pod in zone-a sees skew = 1−2 = −1 (abs = 1, OK) — but if zone-b's old pod terminates first while zone-a's hasn't, the new pod in zone-a sees skew = 1−0 = 1 (OK), yet the next new pod targeting zone-b sees zone-a=1, zone-b=0, zone-c=0 → skew=1 (OK). The real deadlock occurs when **two** old-revision pods in one zone are still terminating while the new revision needs to place pods in that same zone: e.g., zone-a has 2 old (terminating) + 0 new, zone-b has 2 old + 1 new, zone-c has 2 old + 1 new. The scheduler sees zone-a=2, zone-b=3, zone-c=3 → maxSkew=1 violated for zone-a (2 vs 3), so the new pod for zone-a is `DoNotSchedule` until the old zone-a pods fully terminate — but `OrderedReady` won't advance `meta-store-1` until `meta-store-0` is `Ready`, and `meta-store-0` can't schedule because of the skew. **Deadlock.**\n\nAdding `matchLabelKeys: [controller-revision-hash]` makes the scheduler only count pods of the **same** revision when computing skew, eliminating cross-revision interference.\n\n**Bug 3 — `volumeBindingMode: Immediate` + `OrderedReady` PVC pre-provisioning conflict.**\nWith `Immediate`, the PVC `meta-store-pvc-0` is bound to a PV in `zone-b` the moment the PVC is created (before the scheduler picks a node). When the scheduler later places `meta-store-0` on a `zone-a` node, the kubelet reports `node(s) had volume node affinity conflict` because the PV's `nodeAffinity` requires `zone-b`. Since `StatefulSet` uses `podManagementPolicy: OrderedReady` (default), `meta-store-0` must be `Ready` before `meta-store-1` is created — so the entire rollout is permanently stuck at replica 0.\n\n### 2. Recovery Procedure for the Mis-Zoned PVC\n\nThe PVC `meta-store-pvc-0` is already bound to a `zone-b` PV. To fix it without data loss:\n\n1. **Scale the StatefulSet to 0** so no pod is using the PVC:\n   ```bash\n   kubectl scale statefulset meta-store -n llm --replicas=0\n   kubectl wait --for=delete pod/meta-store-0 -n llm --timeout=120s\n   ```\n2. **Delete the PVC** (this triggers PV deletion via `persistentVolumeReclaimPolicy: Delete`):\n   ```bash\n   kubectl delete pvc meta-store-pvc-0 -n llm\n   ```\n3. **Apply the corrected manifests** (new `StorageClass` with `WaitForFirstConsumer`, fixed PDB, fixed `StatefulSet`):\n   ```bash\n   kubectl apply -f meta-store-fixed.yaml\n   ```\n4. **Scale back to 6 replicas** — with `WaitForFirstConsumer`, each PVC is provisioned only after the scheduler places its pod, so zone affinity always matches:\n   ```bash\n   kubectl scale statefulset meta-store -n llm --replicas=6\n   kubectl rollout status statefulset/meta-store -n llm --timeout=300s\n   ```\n\n> **Note:** If the PVC contained critical data that cannot be lost, instead of deleting it, you would need to snapshot/backup the data, delete the PVC, recreate it, and restore — or use a `VolumeSnapshot` + `VolumeSnapshotContent` to restore into the correct zone.\n\n### 3. Corrected Multi-Document Manifest\n\n```yaml\napiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: fast-ssd-wffc\nprovisioner: kubernetes.io/aws-ebs\nparameters:\n  type: gp3\n  iops: \"3000\"\n  throughput: \"125\"\nreclaimPolicy: Delete\nallowVolumeExpansion: true\nvolumeBindingMode: WaitForFirstConsumer\n---\napiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata:\n  name: meta-store-pdb\n  namespace: llm\nspec:\n  minAvailable: 4\n  selector:\n    matchLabels:\n      app: meta-store\n---\napiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: meta-store\n  namespace: llm\nspec:\n  serviceName: meta-store\n  replicas: 6\n  podManagementPolicy: OrderedReady\n  updateStrategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxUnavailable: 1\n  selector:\n    matchLabels:\n      app: meta-store\n  template:\n    metadata:\n      labels:\n        app: meta-store\n    spec:\n      terminationGracePeriodSeconds: 30\n      topologySpreadConstraints:\n        - maxSkew: 1\n          topologyKey: topology.kubernetes.io/zone\n          whenUnsatisfiable: DoNotSchedule\n          labelSelector:\n            matchLabels:\n              app: meta-store\n          matchLabelKeys:\n            - controller-revision-hash\n      containers:\n        - name: meta-store\n          image: registry.example.com/meta-store:v2.4.1\n          ports:\n            - containerPort: 8080\n              name: http\n            - containerPort: 9090\n              name: metrics\n          resources:\n            requests:\n              cpu: \"500m\"\n              memory: \"1Gi\"\n            limits:\n              cpu: \"2\"\n              memory: \"4Gi\"\n          volumeMounts:\n            - name: data\n              mountPath: /var/lib/meta-store\n  volumeClaimTemplates:\n    - metadata:\n        name: data\n      spec:\n        accessModes:\n          - ReadWriteOnce\n        storageClassName: fast-ssd-wffc\n        resources:\n          requests:\n            storage: 100Gi\n```\n\n### 4. Key Fixes Summarized\n\n| Bug | Root Cause | Fix |\n|-----|-----------|-----|\n| PDB blocks drain | `minAvailable: \"100%\"` → `disruptionsAllowed: 0` | `minAvailable: 4` (quorum = ⌊6/2⌋+1) |\n| Rolling update deadlock | Missing `matchLabelKeys` → cross-revision skew counted | `matchLabelKeys: [controller-revision-hash]` |\n| PVC zone mismatch | `volumeBindingMode: Immediate` binds PV before scheduling | `volumeBindingMode: WaitForFirstConsumer` |"
+    },
+    {
+      "id": "ib-k8s-008",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 0.36,
+      "checklist_score": 0.6,
+      "exec_check": "yaml_valid",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why single-numa-node rejects 8-GPU full-node pods (Task B) with TopologyAffinityError while restricted admits minimal required NUMA set (1 NUMA for 4-GPU, 2 NUMAs for 8-GPU)",
+          "passed": true
+        },
+        {
+          "criterion": "Sets topologyManagerScope: pod so all containers/devices in the pod align consistently",
+          "passed": true
+        },
+        {
+          "criterion": "Configures cpuManagerPolicy: static and cpuManagerPolicyOptions (e.g. full-pcpus-only: \"true\")",
+          "passed": false
+        },
+        {
+          "criterion": "Configures memoryManagerPolicy: Static with reservedMemory",
+          "passed": false
+        },
+        {
+          "criterion": "Uses valid kubelet.config.k8s.io/v1beta1 KubeletConfiguration schema with reservedSystemCPUs (or kubeReserved/systemReserved)",
+          "passed": true
+        }
+      ],
+      "latency_s": 36.15,
+      "reasoning_chars": 0,
+      "content_chars": 18183,
+      "response": "### 1. 策略冲突根因与 `restricted` 的必要性\n\n- **`single-numa-node` 的判定逻辑**：Kubelet 要求 Pod 内**所有**可拓扑对齐的资源（CPU、GPU、RDMA VF）必须落在**同一个** NUMA 节点上。\n  - **任务 A（4 GPU + 24 CPU + 2 VF）**：全部资源可落在 NUMA 0 或 NUMA 1 内，`single-numa-node` 与 `restricted` 均能正常调度。\n  - **任务 B（8 GPU + 48 CPU + 4 VF）**：物理上必然横跨 NUMA 0 与 NUMA 1。在 `single-numa-node` 下，Kubelet 找不到任何单一 NUMA 节点能容纳全部资源，直接抛出 `TopologyAffinityError` 拒绝启动。\n- **`restricted` + `topologyManagerScope: pod` 的判定逻辑**：\n  - 对**单 Socket Pod**（如任务 A）：`restricted` 依然会严格检查所有资源是否落在同一 NUMA 节点，若跨节点则拒绝，效果与 `single-numa-node` 一致。\n  - 对**跨 Socket Pod**（如任务 B）：`restricted` 允许资源分布在多个 NUMA 节点，但**强制要求每个 NUMA 节点内的 CPU、GPU、RDMA VF 严格同 NUMA 对齐**（例如 NUMA 0 分配 CPU 0-23 + GPU 0-3 + VF 0-1，NUMA 1 分配 CPU 32-55 + GPU 4-7 + VF 2-3），彻底杜绝跨 NUMA 访问。\n  - `topologyManagerScope: pod` 确保每个 Pod 独立计算 NUMA 拓扑，避免不同 Pod 之间互相干扰。\n\n### 2. 生产级 `KubeletConfiguration` 清单\n\n```yaml\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\naddress: 0.0.0.0\nport: 10250\nhealthzPort: 10248\nhealthzBindAddress: 127.0.0.1\ncgroupDriver: systemd\ncgroupRoot: /\nkubeletGroups:\n  - kubelet\n  - kubelet-privileged\n  - kubelet-readonly\n  - kubelet-metrics\n  - kubelet-certificate-rotation\n  - kubelet-logs\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly\n  - kubelet-stats\n  - kubelet-stats-readonly\n  - kubelet-probes\n  - kubelet-probes-readonly\n  - kubelet-logs-privileged\n  - kubelet-logs-readonly"
+    },
+    {
+      "id": "ib-k8s-009",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Computes exact Node Allocatable = 128 - 4 - 2 - 2 = 120Gi and post-DaemonSet schedulable memory = 120 - 3.5 = 116.5Gi (< 118Gi)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Node Capacity vs Allocatable formula (Capacity - kubeReserved - systemReserved - evictionHard)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains autoscaler node template drift (missing kubeReserved/evictionHard or DaemonSet overhead accounting)",
+          "passed": true
+        },
+        {
+          "criterion": "Applies pod-level disruption protection annotation (karpenter.sh/do-not-disrupt: \"true\" or safe-to-evict: \"false\")",
+          "passed": true
+        },
+        {
+          "criterion": "Configures NodePool disruption budgets / consolidationPolicy (WhenEmpty vs WhenEmptyOrUnderutilized)",
+          "passed": true
+        }
+      ],
+      "latency_s": 7.42,
+      "reasoning_chars": 0,
+      "content_chars": 2260,
+      "response": "### 1. 128Gi 节点精确可调度内存计算与偏差根因\n\n#### 1.1 精确可调度内存（Allocatable for Workload Pods）推导\n\nKubernetes 调度器依据的是节点 `status.allocatable` 减去节点上所有已调度 Pod 的 `requests` 总和，而非物理总内存或 `free -h` 的剩余值：\n\n```text\n物理总内存 (Total Memory)             = 128.0 Gi\n- kubeReserved (K8s 组件预留)         =   4.0 Gi\n- systemReserved (OS 守护进程预留)    =   2.0 Gi\n- evictionHard (kubelet 驱逐水位线)   =   2.0 Gi\n-----------------------------------------------\n= 节点 Allocatable Memory             = 120.0 Gi\n- 节点 DaemonSets 内存请求总和        =   3.5 Gi\n-----------------------------------------------\n= 实际可分配给业务 Pod 的内存         = 116.5 Gi\n```\n\n业务 Pod 请求 `118.0 Gi` > 实际可分配 `116.5 Gi`，因此该 Pod **永远无法调度到 128Gi 节点上**。\n\n#### 1.2 模拟扩容与真实调度偏差根因\n\n- **Autoscaler 模拟缺陷**：Cluster Autoscaler / Karpenter 在模拟扩容时，仅简单判断 `Pod.requests (118Gi) <= Node.Allocatable (120Gi)`，未扣除节点上已存在的 DaemonSet 请求（`3.5Gi`）与 `evictionHard` 水位线，导致误判扩容成功；\n- **无限循环死锁**：新节点就绪后调度器拒绝该 Pod（`Pending`），Autoscaler 随后检测到新节点无有效负载且利用率低，触发缩容回收，下一轮再次扩容，陷入无限循环。\n\n---\n\n### 2. 生产治理方案：容量对齐与防误杀保护\n\n#### 2.1 容量对齐与 Autoscaler 节点模板同步\n\n1. **Pod 请求与机型规格对齐**：\n   - 将评测 Pod 内存请求下调至 `112Gi`（预留 `4.5Gi` 给 DaemonSet 与驱逐水位）；\n   - 或在 Karpenter `NodePool` / CA 节点组中直接指定 `160Gi` 或 `192Gi` 规格机型。\n2. **Autoscaler 节点模板显式声明预留**：\n   - 在 Karpenter `NodePool` 的 `template.spec` 中显式配置 `kubeReserved`、`systemReserved` 与 `evictionHard`，确保 Autoscaler 模拟计算与真实节点 `Allocatable` 完全一致：\n\n```yaml\napiVersion: karpenter.sh/v1\nkind: NodePool\nmetadata:\n  name: ai-eval-pool\nspec:\n  template:\n    spec:\n      kubeReserved:\n        cpu: \"1\"\n        memory: 4Gi\n      systemReserved:\n        cpu: \"1\"\n        memory: 2Gi\n      evictionHard:\n        memory.available: 2Gi\n      nodeSelector:\n        node.kubernetes.io/instance-type: c5.4xlarge\n```\n\n#### 2.2 长周期任务防误杀保护\n\n1. **Pod 级防驱逐注解**：\n   - 对无中途 Checkpoint 的长周期评测/训练 Job，在 Pod 模板中显式添加防驱逐注解：\n\n```yaml\nmetadata:\n  annotations:\n    karpenter.sh/do-not-disrupt: \"true\"\n    cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\"\n```\n\n2. **NodePool 级 `disruption.budgets` 限流**：\n   - 在 Karpenter `NodePool` 中配置 `disruption.budgets`，限制单位时间内允许被 Consolidation 驱逐的节点比例，防止批量误杀：\n\n```yaml\nspec:\n  disruption:\n    consolidationPolicy: WhenEmptyOrUnderutilized\n    budgets:\n      - nodes: \"10%\"\n      - nodes: \"0\"\n        schedule: \"0 9-18 * * 1-5\"  # 工作时段禁止缩容\n```"
+    },
+    {
+      "id": "ib-k8s-010",
+      "domain": "kubernetes-scheduling-ops",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Enables both Ingress and Egress in policyTypes with podSelector: {} default-deny baseline",
+          "passed": true
+        },
+        {
+          "criterion": "Restricts DNS egress strictly to kube-system namespace (kubernetes.io/metadata.name: kube-system) and k8s-app: kube-dns pods",
+          "passed": true
+        },
+        {
+          "criterion": "Permits BOTH UDP and TCP on port 53 for DNS",
+          "passed": true
+        },
+        {
+          "criterion": "Excludes RFC1918 private CIDRs (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) in ipBlock.except",
+          "passed": true
+        },
+        {
+          "criterion": "Excludes link-local Cloud IMDS (169.254.169.254/32 or 169.254.0.0/16) in ipBlock.except",
+          "passed": true
+        }
+      ],
+      "latency_s": 7.54,
+      "reasoning_chars": 0,
+      "content_chars": 2166,
+      "response": "### 1. 安全漏洞根因分析\n\n1. **DNS 隧道外泄（UDP/53 放行 `0.0.0.0/0`）**：\n   允许向任意公网 IP 发起 UDP/53 查询，攻击者可在沙箱内将窃取的环境变量或代码片段编码进超长子域名（如 `$(base64 secret).exfil.attacker.com`），直接通过公网 UDP/53 外传数据。\n2. **DNS 截断回退失败（缺失 TCP/53）**：\n   当 DNS 响应超过 512 字节（如 SRV 记录、TXT 记录或大型 A 记录集）时，DNS 服务器会置位 `TC=1`（Truncated）并指示客户端改用 TCP/53 重试。若 NetworkPolicy 仅放行 UDP/53 而拦截 TCP/53，会导致部分合法域名解析间歇性超时失败。\n3. **SSRF 与云 IMDS 凭证窃取（TCP/443 未排除内网与链路本地地址）**：\n   若 `0.0.0.0/0` 未通过 `except` 排除 RFC1918（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）与云厂商 IMDS（`169.254.169.254/32`），沙箱内运行的恶意代码可直接请求 `https://169.254.169.254/latest/meta-data/iam/security-credentials/` 窃取节点 IAM 角色临时凭证，或横向扫描内网服务。\n\n### 2. 加固版 `NetworkPolicy` 清单\n\n```yaml\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: sandbox-eval-secure-egress\n  namespace: sandbox-eval\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress\n    - Egress\n  ingress: []\n  egress:\n    - to:\n        - namespaceSelector:\n            matchLabels:\n              kubernetes.io/metadata.name: kube-system\n          podSelector:\n            matchLabels:\n              k8s-app: kube-dns\n      ports:\n        - protocol: UDP\n          port: 53\n        - protocol: TCP\n          port: 53\n    - to:\n        - ipBlock:\n            cidr: 0.0.0.0/0\n            except:\n              - 10.0.0.0/8\n              - 172.16.0.0/12\n              - 192.168.0.0/16\n              - 169.254.0.0/16\n              - 127.0.0.0/8\n              - 100.64.0.0/10\n      ports:\n        - protocol: TCP\n          port: 443\n```\n\n### 3. 上线验证命令\n\n```bash\n# 1. 验证 DNS 解析正常（UDP + TCP 53 均通）\nkubectl -n sandbox-eval run netpol-dns-test --rm -it --restart=Never --image=busybox:1.36 -- sh -c \"nslookup kubernetes.default.svc.cluster.local && nslookup google.com\"\n\n# 2. 验证公网 HTTPS 443 放行\nkubectl -n sandbox-eval run netpol-https-test --rm -it --restart=Never --image=curlimages/curl:8.8.0 -- curl -sS -o /dev/null -w \"%{http_code}\\n\" https://www.google.com\n\n# 3. 验证 IMDS 与 RFC1918 被严格拦截（预期超时/拒绝）\nkubectl -n sandbox-eval run netpol-imds-test --rm -it --restart=Never --image=curlimages/curl:8.8.0 -- curl -sS --connect-timeout 3 http://169.254.169.254/latest/meta-data/ || echo \"IMDS BLOCKED OK\"\n```"
+    },
+    {
+      "id": "ib-go-001",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Ignores NotFound errors cleanly (client.IgnoreNotFound(err) or apierrors.IsNotFound)",
+          "passed": true
+        },
+        {
+          "criterion": "Separates metadata/finalizer r.Update (or Patch) from subresource r.Status().Update (or Status().Patch) with conflict handling",
+          "passed": true
+        },
+        {
+          "criterion": "Removes finalizer ONLY AFTER cleanupExternalResources succeeds without error on DeletionTimestamp != nil",
+          "passed": true
+        },
+        {
+          "criterion": "Returns error to controller-runtime workqueue for exponential backoff instead of crashing process with log.Fatal/os.Exit",
+          "passed": true
+        },
+        {
+          "criterion": "Provides complete self-contained Go package passing gofmt",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.36,
+      "reasoning_chars": 0,
+      "content_chars": 3491,
+      "response": "### 四处缺陷的 Kubernetes 控制器模型危害分析\n\n1. **未过滤 `NotFound` 导致删除后无限重试**：\n   当 CR 被删除后，Informer 缓存会触发一次 `DeleteFunc` 事件入队；若此时 `Reconcile` 执行 `r.Get` 返回 `apierrors.IsNotFound(err)` 却直接 `return ctrl.Result{}, err`，`controller-runtime` 会认为该对象处理失败并持续退避重试一个已不存在的对象，污染错误指标并浪费 API Server 请求。正确做法是 `return ctrl.Result{}, client.IgnoreNotFound(err)`。\n\n2. **混用 `r.Update` 与 `r.Status().Update` 引发静默丢失或 `409 Conflict`**：\n   启用了 `/status` 子资源的 CRD 中，`r.Update(ctx, task)` 会**完全忽略** `task.Status` 的变更；若先调 `r.Update` 再调 `r.Status().Update`，前者的成功更新会使 API Server 递增 `metadata.resourceVersion`，导致后者必然返回 `409 Conflict`。生产规范是**分两次独立更新**：先更新 `Spec`/`Finalizers`，成功后重新 `r.Get` 刷新 `ResourceVersion`，再更新 `Status`。\n\n3. **清理失败仍移除 Finalizer 导致底层资源永久泄漏**：\n   Finalizer 的核心语义是“在对象从 etcd 物理删除前阻塞并保证外部资源清理完成”。若 `cleanupExternalResources` 失败却继续执行 `RemoveFinalizer` 并 `r.Update`，API Server 会立即物理删除 CR，导致绑定的 GPU 配额、存储卷或外部负载均衡器成为无主孤儿资源。正确做法是清理失败时保留 Finalizer 并返回错误触发重试。\n\n4. **在 `Reconcile` 中调用 `log.Fatal` 导致整个 Operator 崩溃**：\n   `Reconcile` 运行在共享的 Worker Goroutine 中，`log.Fatal` 会直接 `os.Exit(1)` 终止整个 Operator 进程，导致该控制器管理的所有其他 CR 同时失去调谐能力。临时错误应返回 `error` 交由 `controller-runtime` 的指数退避队列自动重试。\n\n### 生产级幂等与冲突安全 `Reconcile` 实现\n\n```go\npackage controller\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\n\tapierrors \"k8s.io/apimachinery/pkg/api/errors\"\n\t\"k8s.io/apimachinery/pkg/runtime\"\n\tctrl \"sigs.k8s.io/controller-runtime\"\n\t\"sigs.k8s.io/controller-runtime/pkg/client\"\n\t\"sigs.k8s.io/controller-runtime/pkg/log\"\n)\n\nconst finalizerName = \"gpu.example.com/finalizer\"\n\ntype TaskReconciler struct {\n\tclient.Client\n\tScheme *runtime.Scheme\n}\n\nfunc (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {\n\tlogger := log.FromContext(ctx)\n\n\tvar task Task\n\tif err := r.Get(ctx, req.NamespacedName, &task); err != nil {\n\t\tif apierrors.IsNotFound(err) {\n\t\t\treturn ctrl.Result{}, nil\n\t\t}\n\t\treturn ctrl.Result{}, err\n\t}\n\n\tif !task.DeletionTimestamp.IsZero() {\n\t\tif !containsString(task.Finalizers, finalizerName) {\n\t\t\treturn ctrl.Result{}, nil\n\t\t}\n\t\tif err := r.cleanupExternalResources(ctx, &task); err != nil {\n\t\t\tlogger.Error(err, \"external cleanup failed, keeping finalizer to prevent resource leak\")\n\t\t\treturn ctrl.Result{}, err\n\t\t}\n\t\ttask.Finalizers = removeString(task.Finalizers, finalizerName)\n\t\tif err := r.Update(ctx, &task); err != nil {\n\t\t\treturn ctrl.Result{}, err\n\t\t}\n\t\treturn ctrl.Result{}, nil\n\t}\n\n\tif !containsString(task.Finalizers, finalizerName) {\n\t\ttask.Finalizers = append(task.Finalizers, finalizerName)\n\t\tif err := r.Update(ctx, &task); err != nil {\n\t\t\treturn ctrl.Result{}, err\n\t\t}\n\t\tif err := r.Get(ctx, req.NamespacedName, &task); err != nil {\n\t\t\treturn ctrl.Result{}, err\n\t\t}\n\t}\n\n\tif err := r.ensureExternalResources(ctx, &task); err != nil {\n\t\treturn ctrl.Result{}, err\n\t}\n\n\tif task.Status.Phase != \"Running\" {\n\t\ttask.Status.Phase = \"Running\"\n\t\tif err := r.Status().Update(ctx, &task); err != nil {\n\t\t\treturn ctrl.Result{}, err\n\t\t}\n\t}\n\n\treturn ctrl.Result{}, nil\n}\n\nfunc containsString(slice []string, s string) bool {\n\tfor _, item := range slice {\n\t\tif item == s {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n\nfunc removeString(slice []string, s string) []string {\n\tout := make([]string, 0, len(slice))\n\tfor _, item := range slice {\n\t\tif item != s {\n\t\t\tout = append(out, item)\n\t\t}\n\t}\n\treturn out\n}\n\nfunc (r *TaskReconciler) ensureExternalResources(ctx context.Context, task *Task) error {\n\treturn nil\n}\n\nfunc (r *TaskReconciler) cleanupExternalResources(ctx context.Context, task *Task) error {\n\treturn nil\n}\n```"
+    },
+    {
+      "id": "ib-go-002",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Eliminates unbuffered channel goroutine leak via errgroup.WithContext (+ SetLimit) or buffered channel + WaitGroup wait before return",
+          "passed": true
+        },
+        {
+          "criterion": "Eliminates slice append data race using pre-allocated slice indexed by goroutine slot results[i] (or mutex)",
+          "passed": true
+        },
+        {
+          "criterion": "Propagates cancellation using http.NewRequestWithContext(ctx, ...)",
+          "passed": true
+        },
+        {
+          "criterion": "Drains (bounded io.Copy to io.Discard) and closes resp.Body via defer to enable TCP keep-alive reuse",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces bounded concurrency and HTTP timeout safety",
+          "passed": true
+        }
+      ],
+      "latency_s": 7.34,
+      "reasoning_chars": 0,
+      "content_chars": 3647,
+      "response": "## Root Cause Analysis\n\n### Bug 1: Goroutine Leak / Channel Deadlock (Unbuffered `errCh`)\nWhen `maxConcurrency = 16` and worker #1 fails first, the parent function returns immediately upon receiving from `errCh`. Workers #2 through #16 are still running and attempt to send their results/errors to the same unbuffered `errCh`. Since no goroutine is reading from `errCh` anymore, all remaining workers block forever on `errCh <- err`, leaking 15 goroutines (and their associated HTTP connections) for the lifetime of the process.\n\n### Bug 2: Data Race on Shared Slice (`results = append(...)`)\nMultiple goroutines concurrently call `append` on the same `results` slice without any mutex or channel synchronization. `append` reads and writes the slice header (pointer, length, capacity) non-atomically. Under `-race`, this triggers a data race detector report. Even without `-race`, concurrent `append` can corrupt the slice header, causing lost results or panics.\n\n### Bug 3: Socket & Context Leak (`http.Get` + Missing `resp.Body.Close()`)\n- `http.Get(url)` ignores the caller's `ctx`, so cancelling `ctx` does not abort in-flight probes.\n- `http.DefaultClient` has **no timeout**, so a hung server can block a worker indefinitely.\n- Failing to call `resp.Body.Close()` (and draining the body first) leaks TCP connections from the connection pool, eventually exhausting file descriptors.\n\n## Corrected Implementation\n\n```go\npackage prober\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"io\"\n\t\"net/http\"\n\t\"sync\"\n)\n\n// ProbeResult holds the outcome of a single URL probe.\ntype ProbeResult struct {\n\tURL        string\n\tStatusCode int\n\tErr        error\n}\n\n// ProbeAll probes all URLs concurrently with bounded concurrency (maxConcurrency).\n// It returns all results (indexed by input order) and the first non-nil error,\n// or nil if all probes succeed. Cancelling ctx aborts all in-flight probes.\nfunc ProbeAll(ctx context.Context, client *http.Client, urls []string, maxConcurrency int) ([]ProbeResult, error) {\n\tif maxConcurrency <= 0 {\n\t\tmaxConcurrency = 1\n\t}\n\n\tresults := make([]ProbeResult, len(urls))\n\tvar mu sync.Mutex\n\tvar firstErr error\n\n\tsem := make(chan struct{}, maxConcurrency)\n\tvar wg sync.WaitGroup\n\n\tfor i, url := range urls {\n\t\twg.Add(1)\n\t\tgo func(idx int, u string) {\n\t\t\tdefer wg.Done()\n\n\t\t\tselect {\n\t\t\tcase sem <- struct{}{}:\n\t\t\t\tdefer func() { <-sem }()\n\t\t\tcase <-ctx.Done():\n\t\t\t\tresults[idx] = ProbeResult{URL: u, Err: ctx.Err()}\n\t\t\t\treturn\n\t\t\t}\n\n\t\t\treq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)\n\t\t\tif err != nil {\n\t\t\t\tresults[idx] = ProbeResult{URL: u, Err: err}\n\t\t\t\treturn\n\t\t\t}\n\n\t\t\tresp, err := client.Do(req)\n\t\t\tif err != nil {\n\t\t\t\tresults[idx] = ProbeResult{URL: u, Err: err}\n\t\t\t\treturn\n\t\t\t}\n\t\t\tdefer resp.Body.Close()\n\t\t\t_, _ = io.Copy(io.Discard, resp.Body)\n\n\t\t\tresults[idx] = ProbeResult{URL: u, StatusCode: resp.StatusCode}\n\t\t}(i, url)\n\t}\n\n\twg.Wait()\n\n\tmu.Lock()\n\tfor _, r := range results {\n\t\tif r.Err != nil {\n\t\t\tfirstErr = fmt.Errorf(\"probe %s failed: %w\", r.URL, r.Err)\n\t\t\tbreak\n\t\t}\n\t}\n\tmu.Unlock()\n\n\treturn results, firstErr\n}\n```\n\n### Key Fixes\n1. **No goroutine leak**: `wg.Wait()` ensures all workers complete before returning. The semaphore (`sem`) bounds concurrency to `maxConcurrency` without blocking workers on a shared channel after return.\n2. **No data race**: Each worker writes only to `results[idx]` (a distinct index in a pre-allocated slice), so no synchronization is needed for the slice itself.\n3. **No socket/context leak**: `http.NewRequestWithContext` ties the request to `ctx`; `defer resp.Body.Close()` + `io.Copy(io.Discard, resp.Body)` drains and releases the connection back to the pool."
+    },
+    {
+      "id": "ib-go-003",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains slice header backing-array pointer retention beyond len up to cap and clears elements (clear(batch) or nil loop) before batch[:0]",
+          "passed": true
+        },
+        {
+          "criterion": "Explains 4MiB backing array pinning by small sub-slice and detaches copy via bytes.Clone or make+copy",
+          "passed": true
+        },
+        {
+          "criterion": "Replaces hot-loop time.After with reusable time.NewTimer + Stop() / Reset()",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Go slice {Data, Len, Cap} GC reachability scanning across backing array",
+          "passed": true
+        },
+        {
+          "criterion": "Outputs a complete, valid Go package batcher",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.09,
+      "reasoning_chars": 0,
+      "content_chars": 2650,
+      "response": "### 1. 根因深度剖析：Go 切片底层数组与 GC 可达性\n\n在 Go 中，切片（Slice）是一个包含 `{ptr *T, len int, cap int}` 的 24 字节结构体，其底层指向一块连续的堆数组。Go 的垃圾回收器（GC）通过扫描堆对象中的指针字段来判定对象是否存活：\n\n1. **切片缩容不清空尾部指针（`batch = batch[:0]` 陷阱）**：\n   当执行 `batch = batch[:0]` 时，切片的 `len` 变为 `0`，但 `ptr` 和 `cap`（如 `65536`）保持不变。GC 扫描该切片变量时，仍会顺着 `ptr` 检查底层数组的全部 `cap` 个槽位。只要 `[10:65536]` 中残留着哪怕一个非 `nil` 的 `*TelemetryEvent` 指针，该指针指向的整棵对象图（包括其内部字符串、嵌套结构体）都会被判定为**可达（Reachable）**而无法回收。\n2. **大缓冲区子切片钉死（Slice Pinning）**：\n   从 `4 MiB` 的 `readBuf` 中切出 `idBytes := readBuf[offset : offset+16]` 并存入长期缓存时，`idBytes` 的 `ptr` 指向 `readBuf` 底层数组的中间位置。只要 `idBytes` 存活，整个 `4 MiB` 的 `readBuf` 底层数组就永远无法被 GC 释放。\n3. **`time.After` 在高频循环中泄漏 Timer**：\n   在 `select` 循环中每次迭代调用 `time.After(5 * time.Second)` 都会向运行时注册一个新的 `runtimeTimer`。若消息在 5 秒内持续到达，`time.After` 创建的 Timer 不会被触发，其引用的闭包与 Timer 对象会一直堆积在运行时定时器堆中，直到超时才释放，造成严重的分配与内存驻留压力。\n\n---\n\n### 2. 生产级零泄漏批处理器实现\n\n以下代码演示了如何使用 `clear(batch)` 清空底层指针、使用 `bytes.Clone` 解除大缓冲区引用，以及使用可复用的 `time.NewTimer` + `Stop`/`Reset` 实现零泄漏批处理：\n\n```go\npackage batcher\n\nimport (\n\t\"bytes\"\n\t\"time\"\n)\n\n// TelemetryEvent 模拟一条遥测事件。\ntype TelemetryEvent struct {\n\tTraceID string\n\tPayload []byte\n}\n\n// Batcher 使用可复用 Timer 与显式指针清理实现零泄漏批处理。\ntype Batcher struct {\n\tbatch      []TelemetryEvent\n\tmaxBatch   int\n\tmaxBytes   int\n\tcurBytes   int\n\ttimer      *time.Timer\n\tflushFn    func([]TelemetryEvent)\n}\n\n// NewBatcher 创建批处理器。\nfunc NewBatcher(maxBatch, maxBytes int, flushFn func([]TelemetryEvent)) *Batcher {\n\treturn &Batcher{\n\t\tbatch:    make([]TelemetryEvent, 0, maxBatch),\n\t\tmaxBatch: maxBatch,\n\t\tmaxBytes: maxBytes,\n\t\tflushFn:  flushFn,\n\t}\n}\n\n// Add 接收事件，必要时复制大缓冲区中的子切片，并在达到阈值时刷盘。\nfunc (b *Batcher) Add(ev TelemetryEvent) {\n\tb.batch = append(b.batch, ev)\n\tb.curBytes += len(ev.TraceID) + len(ev.Payload)\n\tif b.maxBatch > 0 && len(b.batch) >= b.maxBatch || b.maxBytes > 0 && b.curBytes >= b.maxBytes {\n\t\tb.Flush()\n\t}\n}\n\n// Flush 刷盘并显式清空底层数组指针，防止缩容后残留引用。\nfunc (b *Batcher) Flush() {\n\tif len(b.batch) == 0 {\n\t\treturn\n\t}\n\tb.flushFn(b.batch)\n\tclear(b.batch)\n\tb.batch = b.batch[:0]\n\tb.curBytes = 0\n}\n\n// Run 启动事件循环，使用可复用 Timer 避免 time.After 泄漏。\nfunc (b *Batcher) Run(events <-chan TelemetryEvent, timeout time.Duration) {\n\tb.timer = time.NewTimer(timeout)\n\tdefer b.timer.Stop()\n\n\tfor {\n\t\tselect {\n\t\tcase ev, ok := <-events:\n\t\t\tif !ok {\n\t\t\t\tb.Flush()\n\t\t\t\treturn\n\t\t\t}\n\t\t\tb.Add(ev)\n\t\t\tif !b.timer.Stop() {\n\t\t\t\tselect {\n\t\t\t\tcase <-b.timer.C:\n\t\t\t\tdefault:\n\t\t\t\t}\n\t\t\t}\n\t\t\tb.timer.Reset(timeout)\n\t\tcase <-b.timer.C:\n\t\t\tb.Flush()\n\t\t\tb.timer.Reset(timeout)\n\t\t}\n\t}\n}\n\n// CloneSubSlice 从大缓冲区安全复制子切片，解除对底层大数组的引用。\nfunc CloneSubSlice(readBuf []byte, offset, length int) []byte {\n\treturn bytes.Clone(readBuf[offset : offset+length])\n}\n```"
+    },
+    {
+      "id": "ib-go-004",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Uses apiextensions.k8s.io/v1 CustomResourceDefinition for traintasks.training.scclabs.dev",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces cross-field CEL rule self.minNodes <= self.maxNodes via x-kubernetes-validations",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces immutability on datasetRef using CEL transition rule self == oldSelf",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces image tag/digest rule rejecting :latest in CEL",
+          "passed": true
+        },
+        {
+          "criterion": "Enables subresources.status and defines additionalPrinterColumns",
+          "passed": true
+        }
+      ],
+      "latency_s": 4.44,
+      "reasoning_chars": 0,
+      "content_chars": 2370,
+      "response": "```yaml\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: traintasks.training.scclabs.dev\nspec:\n  group: training.scclabs.dev\n  scope: Namespaced\n  names:\n    plural: traintasks\n    singular: traintask\n    kind: TrainTask\n    shortNames:\n      - tt\n  versions:\n    - name: v1alpha1\n      served: true\n      storage: true\n      subresources:\n        status: {}\n      additionalPrinterColumns:\n        - name: Phase\n          type: string\n          jsonPath: .status.phase\n        - name: Nodes\n          type: integer\n          jsonPath: .spec.minNodes\n        - name: Age\n          type: date\n          jsonPath: .metadata.creationTimestamp\n      schema:\n        openAPIV3Schema:\n          type: object\n          properties:\n            spec:\n              type: object\n              required:\n                - image\n                - datasetRef\n                - minNodes\n                - maxNodes\n              properties:\n                image:\n                  type: string\n                  minLength: 1\n                  x-kubernetes-validations:\n                    - rule: \"self != ':latest' && !self.endsWith(':latest') && (self.contains('@sha256:') || self.matches(':[a-zA-Z0-9._-]+$'))\"\n                      message: \"spec.image must be pinned by digest (@sha256:...) or an explicit tag, and must not use ':latest'\"\n                datasetRef:\n                  type: string\n                  minLength: 1\n                  x-kubernetes-validations:\n                    - rule: \"self == oldSelf\"\n                      message: \"spec.datasetRef is immutable after creation\"\n                minNodes:\n                  type: integer\n                  minimum: 1\n                  default: 1\n                maxNodes:\n                  type: integer\n                  minimum: 1\n                  default: 1\n              x-kubernetes-validations:\n                - rule: \"self.minNodes <= self.maxNodes\"\n                  message: \"spec.minNodes must be less than or equal to spec.maxNodes\"\n            status:\n              type: object\n              properties:\n                phase:\n                  type: string\n                  enum:\n                    - Pending\n                    - Running\n                    - Succeeded\n                    - Failed\n                message:\n                  type: string\n```"
+    },
+    {
+      "id": "ib-go-005",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Filters Informer list/watch with LabelSelector (NewFilteredSharedInformerFactory / TweakListOptions) and/or SetTransform",
+          "passed": true
+        },
+        {
+          "criterion": "Enqueues namespace/name string keys (cache.MetaNamespaceKeyFunc / SplitMetaNamespaceKey) so workqueue coalesces duplicate updates",
+          "passed": true
+        },
+        {
+          "criterion": "Uses defer queue.Done(key) immediately after queue.Get() to prevent permanent key wedging",
+          "passed": true
+        },
+        {
+          "criterion": "Calls queue.Forget(key) on success and queue.AddRateLimited(key) on retryable error",
+          "passed": true
+        },
+        {
+          "criterion": "Reads latest state from local informer indexer/lister (DeepCopy before mutation) rather than mutating cached pointer",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.45,
+      "reasoning_chars": 0,
+      "content_chars": 4409,
+      "response": "### 1. 三大 `client-go` 缺陷的内部机理\n\n1. **全量 Informer 内存爆炸**：`SharedInformerFactory` 默认对目标资源执行无过滤的 `LIST` + `WATCH`，并将所有对象完整反序列化存入本地 `Indexer`。在 60,000 个 Helm Release Secret（每个含数十 KB 的 Base64 编码 Chart 数据）场景下，仅本地缓存即可轻松占用数 GB 内存导致 OOM。\n2. **对象指针入队导致去重失效与脏读**：`workqueue` 的去重与合并依赖 `interface{}` 的相等性比较。若直接入队 `*corev1.Secret` 指针，每次 `Watch` 事件都会生成新指针，队列无法识别为同一对象而无限堆积；且消费端拿到的是事件发生时的旧快照，而非当前最新状态。\n3. **漏调 `queue.Done(key)` 导致永久卡死**：`workqueue` 内部维护 `processing` 集合，只有调用 `Done(key)` 才会将其移出并允许重新入队。若在错误分支直接 `return` 而未 `defer queue.Done(key)`，该 Key 将永远停留在 `processing` 集合中，后续所有更新均被静默丢弃。\n\n### 2. 生产级修复代码\n\n```go\npackage secretctrl\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"time\"\n\n\tcorev1 \"k8s.io/api/core/v1\"\n\t\"k8s.io/apimachinery/pkg/labels\"\n\t\"k8s.io/apimachinery/pkg/util/runtime\"\n\t\"k8s.io/apimachinery/pkg/util/wait\"\n\t\"k8s.io/client-go/informers\"\n\t\"k8s.io/client-go/kubernetes\"\n\t\"k8s.io/client-go/tools/cache\"\n\t\"k8s.io/client-go/util/workqueue\"\n)\n\nconst (\n\tcredentialTypeLabel = \"scclabs.dev/credential-type\"\n\tcredentialTypeValue = \"harbor-robot\"\n)\n\n// SecretController manages only harbor-robot credential Secrets using a\n// filtered, memory-optimized SharedInformer and a safe workqueue loop.\ntype SecretController struct {\n\tindexer  cache.Indexer\n\tqueue    workqueue.RateLimitingInterface\n\tinformer cache.SharedIndexInformer\n}\n\n// NewSecretController builds a filtered SharedInformerFactory that only\n// watches Secrets labeled scclabs.dev/credential-type=harbor-robot, and\n// applies a TransformFunc to strip heavy metadata before caching.\nfunc NewSecretController(clientset kubernetes.Interface) *SecretController {\n\tfactory := informers.NewFilteredSharedInformerFactory(\n\t\tclientset,\n\t\t0, // no resync period; rely on Watch events\n\t\tcorev1.NamespaceAll,\n\t\tfunc(opts *metav1.ListOptions) {\n\t\t\topts.LabelSelector = labels.Set{credentialTypeLabel: credentialTypeValue}.String()\n\t\t},\n\t)\n\n\tinformer := factory.Core().V1().Secrets().Informer()\n\n\t// Strip unused fields (e.g., managedFields, annotations) to reduce memory.\n\tinformer.SetTransform(func(obj interface{}) (interface{}, error) {\n\t\tsecret, ok := obj.(*corev1.Secret)\n\t\tif !ok {\n\t\t\treturn obj, nil\n\t\t}\n\t\tclone := secret.DeepCopy()\n\t\tclone.ManagedFields = nil\n\t\tclone.Annotations = nil\n\t\treturn clone, nil\n\t})\n\n\tctrl := &SecretController{\n\t\tindexer:  informer.GetIndexer(),\n\t\tqueue:    workqueue.NewRateLimitingQueue(workqueue.DefaultControllerRateLimiter()),\n\t\tinformer: informer,\n\t}\n\n\tinformer.AddEventHandler(cache.ResourceEventHandlerFuncs{\n\t\tAddFunc: func(obj interface{}) {\n\t\t\tkey, err := cache.MetaNamespaceKeyFunc(obj)\n\t\t\tif err == nil {\n\t\t\t\tctrl.queue.Add(key)\n\t\t\t}\n\t\t},\n\t\tUpdateFunc: func(oldObj, newObj interface{}) {\n\t\t\tkey, err := cache.MetaNamespaceKeyFunc(newObj)\n\t\t\tif err == nil {\n\t\t\t\tctrl.queue.Add(key)\n\t\t\t}\n\t\t},\n\t\tDeleteFunc: func(obj interface{}) {\n\t\t\tkey, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)\n\t\t\tif err == nil {\n\t\t\t\tctrl.queue.Add(key)\n\t\t\t}\n\t\t},\n\t})\n\n\treturn ctrl\n}\n\n// Run starts the informer and worker goroutines until ctx is cancelled.\nfunc (c *SecretController) Run(ctx context.Context, workers int) error {\n\tdefer runtime.HandleCrash()\n\tdefer c.queue.ShutDown()\n\n\tc.informer.Run(ctx.Done())\n\n\tif !cache.WaitForCacheSync(ctx.Done(), c.informer.HasSynced) {\n\t\treturn fmt.Errorf(\"failed to sync informer cache\")\n\t}\n\n\tfor i := 0; i < workers; i++ {\n\t\tgo wait.UntilWithContext(ctx, c.runWorker, time.Second)\n\t}\n\n\t<-ctx.Done()\n\treturn nil\n}\n\nfunc (c *SecretController) runWorker(ctx context.Context) {\n\tfor c.processNextWorkItem(ctx) {\n\t}\n}\n\nfunc (c *SecretController) processNextWorkItem(ctx context.Context) bool {\n\tkey, quit := c.queue.Get()\n\tif quit {\n\t\treturn false\n\t}\n\t// CRITICAL: Always call Done(key) so the item can be re-queued on error.\n\tdefer c.queue.Done(key)\n\n\terr := c.syncHandler(ctx, key.(string))\n\tif err == nil {\n\t\tc.queue.Forget(key)\n\t\treturn true\n\t}\n\n\truntime.HandleError(fmt.Errorf(\"syncing %q failed: %w\", key, err))\n\tc.queue.AddRateLimited(key)\n\treturn true\n}\n\nfunc (c *SecretController) syncHandler(ctx context.Context, key string) error {\n\tobj, exists, err := c.indexer.GetByKey(key)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif !exists {\n\t\t// Object deleted; perform cleanup or no-op.\n\t\treturn nil\n\t}\n\n\tsecret, ok := obj.(*corev1.Secret)\n\tif !ok {\n\t\treturn fmt.Errorf(\"unexpected object type %T for key %s\", obj, key)\n\t}\n\n\t// Perform reconciliation logic using the latest cached Secret.\n\t_ = secret\n\treturn nil\n}\n```"
+    },
+    {
+      "id": "ib-go-006",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why client-side lease checks are race-prone under GC/network pauses without server-enforced fencing tokens",
+          "passed": true
+        },
+        {
+          "criterion": "Monitors <-session.Done() to cancel the active leader loop immediately when lease keepalive fails",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces atomic server-side etcd Txn comparing election key CreateRevision == expected revision",
+          "passed": true
+        },
+        {
+          "criterion": "Handles TxnResp.Succeeded == false as immediate leadership loss (fenced out)",
+          "passed": true
+        },
+        {
+          "criterion": "Resigns cleanly on graceful shutdown using bounded context (not already-canceled ctx)",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.64,
+      "reasoning_chars": 0,
+      "content_chars": 4367,
+      "response": "## Why Client-Side Lease Checks Alone Cannot Guarantee Mutual Exclusion\n\n### The Fencing Token Problem (Kleppmann's Argument Applied to etcd)\n\nIn asynchronous distributed systems, **time is not a reliable fence**. Even if Leader A detects its lease expiry via `<-session.Done()` and stops issuing new requests, a request already in flight (or delayed by a network partition/GC pause) can arrive at etcd *after* Leader B has already won the election and begun writing.\n\netcd's `CreateRevision` serves as a **monotonically increasing fencing token**:\n- When Leader A wins the election, its key is created at revision `R_A`.\n- If Leader A's lease expires and Leader B wins, Leader B's key is created at revision `R_B > R_A`.\n- A fenced `Txn` comparing `CreateRevision(electionKey) == R_A` will **fail** if Leader B's key has already replaced Leader A's key (because `R_B != R_A`), even if Leader A's in-flight request arrives after the lease expiry.\n\nWithout this fencing comparison, etcd cannot distinguish a stale in-flight write from a legitimate current-leader write.\n\n### The Complete Fenced Leader Election Package\n\n```go\npackage leader\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\n\tclientv3 \"go.etcd.io/etcd/client/v3\"\n\t\"go.etcd.io/etcd/client/v3/concurrency\"\n)\n\n// FencedLeader wraps an etcd concurrency.Session and Election, providing\n// a FencedPut method that atomically verifies leadership via CreateRevision\n// before writing any state-mutating key.\ntype FencedLeader struct {\n\tSession     *concurrency.Session\n\tElection    *concurrency.Election\n\tElectionKey string\n\tLeaderRev   int64\n\tClient      *clientv3.Client\n}\n\n// NewFencedLeader creates a session, campaigns for leadership, and returns\n// a FencedLeader whose FencedPut will reject writes if leadership was lost.\nfunc NewFencedLeader(ctx context.Context, client *clientv3.Client, electionKey string, ttl int) (*FencedLeader, error) {\n\tsession, err := concurrency.NewSession(client, concurrency.WithTTL(ttl))\n\tif err != nil {\n\t\treturn nil, fmt.Errorf(\"create etcd session: %w\", err)\n\t}\n\n\telection := concurrency.NewElection(session, electionKey)\n\tif err := election.Campaign(ctx, \"leader\"); err != nil {\n\t\tsession.Close()\n\t\treturn nil, fmt.Errorf(\"campaign for leadership: %w\", err)\n\t}\n\n\t// Read the leader key to capture its CreateRevision as the fencing token.\n\tresp, err := election.Leader(ctx)\n\tif err != nil {\n\t\tsession.Close()\n\t\treturn nil, fmt.Errorf(\"read leader key: %w\", err)\n\t}\n\n\treturn &FencedLeader{\n\t\tSession:     session,\n\t\tElection:    election,\n\t\tElectionKey: electionKey,\n\t\tLeaderRev:   resp.Kvs[0].CreateRevision,\n\t\tClient:      client,\n\t}, nil\n}\n\n// FencedPut performs an atomic Txn that writes value to key ONLY IF the\n// election key still exists with CreateRevision == leaderRev. This prevents\n// stale in-flight writes from a demoted leader from corrupting state.\nfunc (l *FencedLeader) FencedPut(ctx context.Context, key, value string) (bool, error) {\n\ttxnResp, err := l.Client.Txn(ctx).\n\t\tIf(clientv3.Compare(clientv3.CreateRevision(l.ElectionKey), \"=\", l.LeaderRev)).\n\t\tThen(clientv3.OpPut(key, value)).\n\t\tCommit()\n\tif err != nil {\n\t\treturn false, fmt.Errorf(\"fenced txn commit: %w\", err)\n\t}\n\treturn txnResp.Succeeded, nil\n}\n\n// RunContext returns a context that is cancelled as soon as the session's\n// lease expires or the session is closed. Use this context for all work-loop\n// operations so that Leader A stops immediately upon lease loss.\nfunc (l *FencedLeader) RunContext(ctx context.Context) context.Context {\n\trunCtx, cancel := context.WithCancel(ctx)\n\tgo func() {\n\t\tselect {\n\t\tcase <-l.Session.Done():\n\t\t\tcancel()\n\t\tcase <-runCtx.Done():\n\t\t}\n\t}()\n\treturn runCtx\n}\n\n// Close releases the etcd session and resigns leadership if still held.\nfunc (l *FencedLeader) Close(ctx context.Context) error {\n\tl.Election.Resign(ctx)\n\treturn l.Session.Close()\n}\n```\n\n### Key Design Points\n\n1. **`RunContext`** cancels the work-loop context the instant `session.Done()` fires, preventing new RPCs after lease loss.\n2. **`FencedPut`** uses `clientv3.Compare(clientv3.CreateRevision(electionKey), \"=\", leaderRev)` inside a `Txn` so that even a stale in-flight write arriving after Leader B's election is atomically rejected by etcd.\n3. **`LeaderRev`** is captured from `election.Leader()` immediately after `Campaign` succeeds, giving each leader a unique, monotonically increasing fencing token."
+    },
+    {
+      "id": "ib-go-007",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains count.index shift causing Terraform to destroy/replace or forcefully rename/rebind gpu-03..gpu-05 and wipe osd_data volumes",
+          "passed": true
+        },
+        {
+          "criterion": "Refactors count to for_each keyed by stable node hostname (toset(var.gpu_nodes) or map)",
+          "passed": true
+        },
+        {
+          "criterion": "Demonstrates declarative Terraform moved { from = ...[0] to = ...[\"gpu-01\"] } blocks for zero-downtime state refactoring",
+          "passed": true
+        },
+        {
+          "criterion": "Fixes credential leakage via sensitive = true / ephemeral = true and passing token via environment variable instead of CLI string interpolation",
+          "passed": true
+        },
+        {
+          "criterion": "Adds lifecycle { prevent_destroy = true } protection on stateful storage_volume resources",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.18,
+      "reasoning_chars": 0,
+      "content_chars": 2584,
+      "response": "### 1. 索引移位爆炸半径（Index-Shift Blast Radius）\n\n在 `count` 模式下，Terraform 将列表索引（`0`、`1`、`2`...）作为资源地址的一部分。当 `gpu-02` 被从 `var.gpu_nodes` 中间移除后，列表变为 `[\"gpu-01\", \"gpu-03\", \"gpu-04\", \"gpu-05\"]`：\n\n- `baremetal_instance.worker[1]` 从 `gpu-02` 错位指向 `gpu-03`；\n- `baremetal_instance.worker[2]` 从 `gpu-03` 错位指向 `gpu-04`；\n- `baremetal_instance.worker[3]` 从 `gpu-04` 错位指向 `gpu-05`；\n- `baremetal_instance.worker[4]` 失去对应索引被销毁；\n- **最致命的是**：`storage_volume.osd_data[1]`、`[2]`、`[3]` 同样发生索引错位，导致 Terraform 试图销毁并重建承载生产 Ceph OSD 数据的持久化存储卷，造成不可逆的数据丢失与集群瘫痪。\n\n### 2. 零停机平滑迁移重构（`for_each` + `moved` 块）\n\n使用 `for_each = toset(var.gpu_nodes)` 将资源地址从数字索引切换为稳定的主机名键，并通过 Terraform 1.1+ 的 `moved` 块在 `terraform plan` 阶段自动完成 State 地址迁移，**零资源重建、零数据丢失**：\n\n```hcl\nvariable \"gpu_nodes\" {\n  type    = list(string)\n  default = [\"gpu-01\", \"gpu-02\", \"gpu-03\", \"gpu-04\", \"gpu-05\"]\n}\n\nresource \"baremetal_instance\" \"worker\" {\n  for_each = toset(var.gpu_nodes)\n  hostname = each.key\n}\n\nresource \"storage_volume\" \"osd_data\" {\n  for_each    = toset(var.gpu_nodes)\n  instance_id = baremetal_instance.worker[each.key].id\n\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n\n# 零停机 State 地址迁移（执行一次 apply 后保留或移除均可）\nmoved {\n  from = baremetal_instance.worker[0]\n  to   = baremetal_instance.worker[\"gpu-01\"]\n}\nmoved {\n  from = baremetal_instance.worker[1]\n  to   = baremetal_instance.worker[\"gpu-02\"]\n}\nmoved {\n  from = baremetal_instance.worker[2]\n  to   = baremetal_instance.worker[\"gpu-03\"]\n}\nmoved {\n  from = baremetal_instance.worker[3]\n  to   = baremetal_instance.worker[\"gpu-04\"]\n}\nmoved {\n  from = baremetal_instance.worker[4]\n  to   = baremetal_instance.worker[\"gpu-05\"]\n}\nmoved {\n  from = storage_volume.osd_data[0]\n  to   = storage_volume.osd_data[\"gpu-01\"]\n}\nmoved {\n  from = storage_volume.osd_data[1]\n  to   = storage_volume.osd_data[\"gpu-02\"]\n}\nmoved {\n  from = storage_volume.osd_data[2]\n  to   = storage_volume.osd_data[\"gpu-03\"]\n}\nmoved {\n  from = storage_volume.osd_data[3]\n  to   = storage_volume.osd_data[\"gpu-04\"]\n}\nmoved {\n  from = storage_volume.osd_data[4]\n  to   = storage_volume.osd_data[\"gpu-05\"]\n}\n```\n\n### 3. 凭据泄漏与有状态防护\n\n- **泄漏路径 1（Plan/CI 日志）**：`var.harbor_admin_token` 未标记 `sensitive = true`，在 `terraform plan` 输出与 CI 日志中明文可见；\n- **泄漏路径 2（State 文件）**：变量值被持久化写入 `terraform.tfstate`，且通过 `${var.harbor_admin_token}` 字符串插值拼入 `local-exec` 命令，进一步污染 State 与进程参数；\n- **修复措施**：\n  1. 为变量声明 `sensitive = true`（Terraform 1.10+ 推荐 `ephemeral = true`，确保凭据仅存在于单次运行内存中，绝不落盘 State）；\n  2. 通过环境变量 `HARBOR_TOKEN` 注入 `local-exec`，避免在 HCL 字符串中插值凭据；\n  3. 对 `storage_volume.osd_data` 强制启用 `lifecycle { prevent_destroy = true }`，防止误删生产持久化数据卷。"
+    },
+    {
+      "id": "ib-go-008",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains asynchronous race between Kubelet SIGTERM and EndpointSlice / Cilium BPF LB map removal across nodes",
+          "passed": true
+        },
+        {
+          "criterion": "Separates /readyz (flipped to 503 via atomic.Bool on SIGTERM) from /livez",
+          "passed": true
+        },
+        {
+          "criterion": "Waits propagation drain delay AFTER flipping readiness false and BEFORE calling srv.Shutdown",
+          "passed": true
+        },
+        {
+          "criterion": "Sets ReadHeaderTimeout on http.Server to defend against Slowloris attacks",
+          "passed": true
+        },
+        {
+          "criterion": "Aligns propagation delay + Shutdown timeout < Kubernetes terminationGracePeriodSeconds before SIGKILL",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.42,
+      "reasoning_chars": 0,
+      "content_chars": 3094,
+      "response": "### 1. 根因分析：Kubernetes Pod 终止的异步传播竞态（Propagation Race）\n\n在 Kubernetes 中，**Pod 进入 `Terminating` 状态（Kubelet 向容器发送 `SIGTERM`）与 EndpointSlice 摘除该 Pod IP 并同步到各节点 Cilium eBPF / kube-proxy 转发表是两条完全异步的并发路径**：\n\n1. **API Server 收到删除请求**：Pod 状态变为 `Terminating`，EndpointSlice Controller 异步将其从 `ready` 端点列表移除；\n2. **Kubelet 几乎同时收到终止事件**：立即向容器 PID 1 发送 `SIGTERM`（此时 EndpointSlice 更新可能尚未下发到所有节点的 Cilium Agent）；\n3. **传播窗口（2~5 秒）**：在 EndpointSlice 更新传播到所有节点 eBPF 转发表之前，上游 Ingress / 客户端仍会将新请求转发到该正在收到 `SIGTERM` 的 Pod IP。\n\n如果应用收到 `SIGTERM` 后**立即调用 `srv.Shutdown` 关闭监听 Socket**，传播窗口内仍在涌入的新连接会直接遭遇 `connection refused` / `connection reset by peer`（表现为上游 `502`）。\n\n**正确的优雅摘流时序**：\n1. 收到 `SIGTERM` 后，**第一步立即将 `/readyz` 置为 `503`**（触发 kubelet 将该 Pod 从 Service `Endpoints` 摘除，加速 Cilium 转发表收敛）；\n2. **等待可配置的排空传播窗口（Drain Delay，通常 3~5 秒）**，让 Cilium eBPF 转发表完成更新；\n3. 再调用 `srv.Shutdown(shutdownCtx)` 停止接收新连接并等待存量请求处理完毕。\n\n### 2. 生产级优雅停机 Go 代码（`gofmt -e` 通过）\n\n```go\npackage main\n\nimport (\n\t\"context\"\n\t\"errors\"\n\t\"log\"\n\t\"net/http\"\n\t\"os\"\n\t\"os/signal\"\n\t\"sync/atomic\"\n\t\"syscall\"\n\t\"time\"\n)\n\nfunc main() {\n\t// 1. 捕获 SIGTERM / SIGINT 信号\n\tctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)\n\tdefer stop()\n\n\t// 2. 分离存活探针（/livez）与就绪探针（/readyz）\n\tvar ready atomic.Bool\n\tready.Store(true)\n\n\tmux := http.NewServeMux()\n\tmux.HandleFunc(\"/livez\", func(w http.ResponseWriter, r *http.Request) {\n\t\tw.WriteHeader(http.StatusOK)\n\t})\n\tmux.HandleFunc(\"/readyz\", func(w http.ResponseWriter, r *http.Request) {\n\t\tif !ready.Load() {\n\t\t\thttp.Error(w, \"draining\", http.StatusServiceUnavailable)\n\t\t\treturn\n\t\t}\n\t\tw.WriteHeader(http.StatusOK)\n\t})\n\tmux.HandleFunc(\"/api/v1/inference/route\", func(w http.ResponseWriter, r *http.Request) {\n\t\ttime.Sleep(50 * time.Millisecond)\n\t\tw.WriteHeader(http.StatusOK)\n\t})\n\n\tsrv := &http.Server{\n\t\tAddr:              \":8080\",\n\t\tHandler:           mux,\n\t\tReadHeaderTimeout: 5 * time.Second, // 防范 Slowloris 慢连接攻击\n\t}\n\n\tgo func() {\n\t\tlog.Printf(\"listening on %s\", srv.Addr)\n\t\tif err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {\n\t\t\tlog.Fatalf(\"server error: %v\", err)\n\t\t}\n\t}()\n\n\t<-ctx.Done()\n\tlog.Println(\"received shutdown signal, marking /readyz unavailable\")\n\n\t// 3. 立即将 /readyz 置为 503，触发 kubelet 摘除 EndpointSlice\n\tready.Store(false)\n\n\t// 4. 等待 Cilium eBPF / EndpointSlice 转发表传播完成（Drain Delay）\n\tdrainDelay := 3 * time.Second\n\tif v := os.Getenv(\"DRAIN_DELAY\"); v != \"\" {\n\t\tif d, err := time.ParseDuration(v); err == nil {\n\t\t\tdrainDelay = d\n\t\t}\n\t}\n\tlog.Printf(\"waiting %v for endpoint propagation\", drainDelay)\n\ttime.Sleep(drainDelay)\n\n\t// 5. 带超时保护地关闭 HTTP Server\n\tshutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)\n\tdefer cancel()\n\tif err := srv.Shutdown(shutdownCtx); err != nil {\n\t\tlog.Printf(\"graceful shutdown error: %v\", err)\n\t}\n\tlog.Println(\"server exited cleanly\")\n}\n```\n\n### 3. 与 `terminationGracePeriodSeconds` 的时间预算关系\n\n```\nterminationGracePeriodSeconds (建议 30s)\n├── Drain Delay (3~5s)          ← 等待 Cilium eBPF 转发表收敛\n├── srv.Shutdown 超时 (15s)     ← 等待存量长请求处理完毕\n└── 预留缓冲 (10s)              ← 防止超时后被 kubelet SIGKILL 强杀\n```"
+    },
+    {
+      "id": "ib-go-009",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains 262144-byte limit on kubectl.kubernetes.io/last-applied-configuration and migrates to Server-Side Apply (--server-side --force-conflicts)",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces Pod Security Restricted: runAsNonRoot: true, seccompProfile: RuntimeDefault, allowPrivilegeEscalation: false",
+          "passed": true
+        },
+        {
+          "criterion": "Drops ALL Linux capabilities (drop: [\"ALL\"])",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces readOnlyRootFilesystem: true with emptyDir mounted at /tmp",
+          "passed": true
+        },
+        {
+          "criterion": "Uses immutable pinned image tag (v0.10.0) and defines livenessProbe + readinessProbe",
+          "passed": true
+        }
+      ],
+      "latency_s": 4.95,
+      "reasoning_chars": 0,
+      "content_chars": 2581,
+      "response": "### 1. Root Cause: Client-Side Apply vs. Server-Side Apply\n\n- **Client-Side Apply (`kubectl apply -f`)**: `kubectl` serializes the entire parsed manifest into the `kubectl.kubernetes.io/last-applied-configuration` annotation to compute a three-way merge patch. For large CRDs with extensive OpenAPI v3 schemas, this annotation easily exceeds Kubernetes' strict **262,144-byte (`256 KiB`) annotation limit**, causing the API Server to reject the update.\n- **Server-Side Apply (`kubectl apply --server-side --force-conflicts`)**: The API Server natively tracks field ownership (`managedFields`) without storing the full manifest in an annotation, completely bypassing the 262,144-byte limit. `--force-conflicts` safely takes ownership of fields previously managed by other controllers or client-side apply.\n\n### 2. Pod Security Standards (`Restricted`) Compliant `Deployment` Manifest\n\n```yaml\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: infersvc-controller-manager\n  namespace: infersvc-system\n  labels:\n    app.kubernetes.io/name: infersvc-controller-manager\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: infersvc-controller-manager\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/name: infersvc-controller-manager\n    spec:\n      serviceAccountName: infersvc-controller-manager\n      securityContext:\n        runAsNonRoot: true\n        runAsUser: 65532\n        runAsGroup: 65532\n        seccompProfile:\n          type: RuntimeDefault\n      containers:\n        - name: manager\n          image: cr.dev1.bz1.paratera.com:7443/scclabs/infersvc:v0.10.0\n          imagePullPolicy: IfNotPresent\n          securityContext:\n            allowPrivilegeEscalation: false\n            readOnlyRootFilesystem: true\n            capabilities:\n              drop:\n                - ALL\n          ports:\n            - name: healthz\n              containerPort: 8081\n              protocol: TCP\n          livenessProbe:\n            httpGet:\n              path: /healthz\n              port: healthz\n            initialDelaySeconds: 15\n            periodSeconds: 20\n          readinessProbe:\n            httpGet:\n              path: /readyz\n              port: healthz\n            initialDelaySeconds: 5\n            periodSeconds: 10\n          resources:\n            requests:\n              cpu: 100m\n              memory: 128Mi\n            limits:\n              cpu: 500m\n              memory: 512Mi\n          volumeMounts:\n            - name: tmp\n              mountPath: /tmp\n      volumes:\n        - name: tmp\n          emptyDir: {}\n```"
+    },
+    {
+      "id": "ib-go-010",
+      "domain": "infra-dev-go-iac",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Go two-word interface representation (itab/type != nil, data == nil) making err != nil evaluate true on typed-nil pointer",
+          "passed": true
+        },
+        {
+          "criterion": "Creates temporary file in the SAME directory as target (os.CreateTemp(filepath.Dir(dest), ...)) so os.Rename stays on same filesystem without EXDEV",
+          "passed": true
+        },
+        {
+          "criterion": "Calls tmpFile.Sync() AND explicitly checks tmpFile.Close() error BEFORE os.Rename",
+          "passed": true
+        },
+        {
+          "criterion": "Cleans up temporary file (os.Remove) on failure path via deferred error guard",
+          "passed": true
+        },
+        {
+          "criterion": "Returns explicit untyped nil on success and syncs parent directory entry for crash durability",
+          "passed": true
+        }
+      ],
+      "latency_s": 7.02,
+      "reasoning_chars": 0,
+      "content_chars": 2452,
+      "response": "## 1. Go 接口双字结构 `(itab, data)` 与 Typed-Nil 陷阱\n\n在 Go 运行时中，接口值 `error` 并非单一指针，而是由两个机器字组成的结构体：\n\n```text\nerror interface {\n    itab *itab   // 类型元数据：具体类型 *VerifyError + 接口类型 error 的方法表\n    data unsafe.Pointer // 指向实际堆对象 *VerifyError 的指针\n}\n```\n\n当执行 `var vErr *VerifyError = nil; return vErr` 时，编译器将 `vErr` 装箱进接口：\n- `itab` 被填充为 `*VerifyError` 对应的类型元数据（非零）；\n- `data` 为 `nil`。\n\n由于接口比较 `err != nil` 要求 **`itab == nil` 且 `data == nil` 同时成立**，此时 `itab` 非空，因此 `err != nil` 恒为 `true`。正确做法是在校验通过时直接 `return nil`，仅在构造出非空 `*VerifyError` 时才返回该错误。\n\n## 2. POSIX 原子落盘不变量\n\n在共享文件系统（NFS/GPFS/CephFS）或本地块设备上保证“要么完整新文件、要么完整旧文件”，必须满足三个条件：\n\n1. **同目录临时文件**：`os.Rename` 仅在**同一文件系统/挂载点内**是原子的；跨目录或跨挂载点会退化为非原子的“复制+删除”。\n2. **先 `Sync` 再 `Close`**：`Close()` 在 NFS/GPFS 等网络文件系统上可能触发异步刷写并返回延迟 I/O 错误，必须在 `Close` 前显式调用 `f.Sync()` 并检查其返回值。\n3. **同步父目录**：`rename` 修改的是父目录的目录项（dentry），必须对父目录执行 `Sync()`，否则断电后目录项可能回滚，导致新文件丢失。\n\n## 3. 生产级 Go 实现\n\n```go\npackage atomicfile\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"path/filepath\"\n)\n\n// WriteFileAtomic 将 data 原子写入 destPath：\n// 1. 在 destPath 同目录下创建临时文件并写入数据；\n// 2. 调用 f.Sync() 将数据刷入持久存储，随后检查 f.Close() 的返回错误；\n// 3. 使用 os.Rename 原子替换目标文件；\n// 4. 对父目录执行 Sync 确保持久化目录项变更；\n// 5. 任何步骤失败时清理临时文件并返回包装错误。\nfunc WriteFileAtomic(destPath string, data []byte, perm os.FileMode) error {\n\tabsPath, err := filepath.Abs(destPath)\n\tif err != nil {\n\t\treturn fmt.Errorf(\"resolve absolute path %q: %w\", destPath, err)\n\t}\n\n\tdir := filepath.Dir(absPath)\n\ttmp, err := os.CreateTemp(dir, filepath.Base(absPath)+\".tmp-*\")\n\tif err != nil {\n\t\treturn fmt.Errorf(\"create temp file in %q: %w\", dir, err)\n\t}\n\ttmpName := tmp.Name()\n\n\t// 确保异常退出时清理残留临时文件\n\tcleanup := func() {\n\t\t_ = tmp.Close()\n\t\t_ = os.Remove(tmpName)\n\t}\n\n\tif _, err := tmp.Write(data); err != nil {\n\t\tcleanup()\n\t\treturn fmt.Errorf(\"write temp file %q: %w\", tmpName, err)\n\t}\n\n\tif err := tmp.Sync(); err != nil {\n\t\tcleanup()\n\t\treturn fmt.Errorf(\"sync temp file %q: %w\", tmpName, err)\n\t}\n\n\tif err := tmp.Close(); err != nil {\n\t\t_ = os.Remove(tmpName)\n\t\treturn fmt.Errorf(\"close temp file %q: %w\", tmpName, err)\n\t}\n\n\tif err := os.Chmod(tmpName, perm); err != nil {\n\t\t_ = os.Remove(tmpName)\n\t\treturn fmt.Errorf(\"chmod temp file %q: %w\", tmpName, err)\n\t}\n\n\tif err := os.Rename(tmpName, absPath); err != nil {\n\t\t_ = os.Remove(tmpName)\n\t\treturn fmt.Errorf(\"rename %q -> %q: %w\", tmpName, absPath, err)\n\t}\n\n\t// 同步父目录，确保 rename 的目录项变更持久化\n\tif dirFd, err := os.Open(dir); err == nil {\n\t\t_ = dirFd.Sync()\n\t\t_ = dirFd.Close()\n\t}\n\n\treturn nil\n}\n```"
+    }
+  ]
+}

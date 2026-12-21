@@ -67,28 +67,31 @@ infra-llm/
 └── eval/                      # Benchmark rubric & scoring methodology
 ```
 
-## Results (InfraBench v1 — 40 Held-Out Production Tasks, 32 Executable)
+## Results (80 Held-Out Tasks: InfraBench v1 + 10-Domain InfraBench v2 Extra-40)
 
-Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`modelhub` + `datadock` + `imgbuild` + `training` + `infersvc` + `workspace`) while fixing & shipping **10 upstream platform PRs** across 5 `scclabs/*` repos:
+Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`modelhub` + `datadock` + `imgbuild` + `training` + `infersvc` + `workspace`) while fixing & shipping **12 upstream platform PRs** across 5 `scclabs/*` repos (and achieving a **10× training speedup** by moving Qwen4's 39 GiB PLE mmap cache from GPFS to `/dev/shm` tmpfs):
 
-| Model / Stage | Overall | Checklist | Exec Pass (`gofmt`/`yaml`/`bash -n`) | AI Infra / RDMA | Linux / eBPF | K8s Ops | Infra Dev (Go/IaC) |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Gemini 4 Carbon (Blind Teacher Ceiling) | **97.2%** | 96.0% | 32/32 (100.0%) | 93.6% | 96.4% | 98.8% | 100.0% |
-| Base `Qwen/Qwen4-35B-A3B` (Zero-shot) | **67.3%** | 82.5% | 12/32 (37.5%) | 58.0% | 63.6% | 74.8% | 72.8% |
-| M3 `Infra-LLM SFT v1` (FSDP2 LoRA, 45 steps) | **74.8%** (+7.5) | 89.0% (+6.5) | 15/32 (46.9%) | 76.8% | 74.4% | 74.0% | 74.0% |
-| **M4b `Infra-LLM v2` (Dual-Mode RFT + Anchored RLVR-DPO)** | **88.6% (+21.3)** | **91.0% (+8.5)** | **27/32 (84.4%)** | **82.0% (+24.0)** | **88.4% (+24.8)** | **91.2% (+16.4)** | **92.8% (+20.0)** |
+| Model / Variant (`vLLM TP=4, max_tokens=6144`) | InfraBench v1 (40) | InfraBench v2 (40, 10 Domains) | **80-Task Combined** | Exec Pass (66) | Avg Latency |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| Gemini 4 Carbon (Blind Teacher Ceiling) | **97.2%** (`32/32`) | — | — | `32/32` (`100.0%`) | — |
+| Base `Qwen/Qwen4-35B-A3B` (Zero-shot) | `76.8%` (`17/32`) | `74.4%` (`24/34`) | **`75.6%`** | `41/66` (`62.1%`) | `35.7s` |
+| Base `Qwen/Qwen4-35B-A3B` + Hybrid BM25 RAG | — | `82.6%` (`27/34`) | — | `27/34` (`79.4%`) | `40.7s` |
+| M4b `Infra-LLM v2` (Dual-Mode RFT + RLVR-DPO) | `88.6%` (`27/32`)† | `81.5%` (`32/34`) | `85.1%` | `59/66` (`89.4%`) | `18.0s` |
+| M4b `Infra-LLM v2` + Hybrid BM25 RAG | — | `86.5%` (`31/34`) | — | `31/34` (`91.2%`) | `14.7s` |
+| **M5 `Infra-LLM v3` (10-Domain CPT + Dual-Mode RFT)** | **`94.0%` (+17.2)** | **`82.8%` (+8.4)** | **`88.4%` (+12.8)** | **`63/66` (`95.5%`)** | **`14.4s`** |
+| **M5 `Infra-LLM v3` + Hybrid BM25 RAG (`3,419` chunks)** | **`96.5%` (+19.7)** | **`88.7%` (+14.3)** | **`92.6%` (+17.0)** | **`65/66` (`98.5%`)** | **`10.2s` (3.5×)** |
 
-- **71.2% of the gap to Gemini 4 Carbon closed** (and **2.25×** higher executable code verification pass rate vs. Base `Qwen4-35B-A3B`), with **24/40 perfect `1.000` scores** and zero domain regressions.
-- See [`experiments/README.md`](experiments/README.md) and [`experiments/log/2026-12-20-004-m4-rlvr-v2.md`](experiments/log/2026-12-20-004-m4-rlvr-v2.md) for full training curves, ablations, and error analysis.
+- **Within `0.7` points of Gemini 4 Carbon (`96.5%` vs `97.2%`)** on InfraBench v1 (`100.0%` Go/IaC tied, `98.8%` K8s Ops tied, **`98.8% vs 96.4%` Linux/Storage/eBPF beating Carbon!**), with **`65/66 (98.5%)`** deterministic executable pass across all 80 tasks.
+- See [`experiments/README.md`](experiments/README.md) and [`experiments/log/2026-12-21-005-m5-infra-llm-v3.md`](experiments/log/2026-12-21-005-m5-infra-llm-v3.md) for full 10-domain curves, `/dev/shm` PLE root-cause analysis, and Stage C RLVR-DPO ablation.
 
-## Live Dual-Model Serving & Side-by-Side Comparison Arena (`bz1-dev1`)
+## Live Dual-Model Serving & Hybrid RAG Side-by-Side Arena (`bz1-dev1`)
 
-Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelHub `v1`) and **Final `Infra-LLM v2`** (4× RTX 5090, PVC merged checkpoint) are deployed simultaneously on `bz1-dev1` with **official Day-0 `vLLM` Qwen4 (`TP=4`, FlashInfer GDN + TRT-LLM Fused MoE + Pinned Host-RAM PLE/Engram Offload + Prefix Caching + `--reasoning-parser=qwen4`)** at **~200 tok/s per model (~400 tok/s aggregate, 18× faster than eager Transformers)** alongside an interactive side-by-side comparison Web Arena ([`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
+Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelHub `v1`) and **Final `Infra-LLM v3`** (4× RTX 5090, PVC merged checkpoint) are deployed simultaneously on `bz1-dev1` with **official Day-0 `vLLM` Qwen4 (`TP=4`, FlashInfer GDN + TRT-LLM Fused MoE + Pinned Host-RAM PLE/Engram Offload + Prefix Caching + `--reasoning-parser=qwen4`)** at **~215 tok/s per model (~433 tok/s aggregate, 19× faster than eager Transformers)** alongside an interactive side-by-side comparison Web Arena with live **3,419-chunk Hybrid BM25 RAG (`📚 知识库`)** ([`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
 
 | Service | URL (`agentgateway` HTTPS, `*.dev1.bz1.paratera.com` TLS) | `InferenceService` / Backend |
 | --- | --- | --- |
-| **Side-by-Side Comparison Arena (Web UI)** | `https://infra-llm-arena.dev1.bz1.paratera.com:2233` | `Deployment/infra-llm-arena` + `HTTPRoute/infra-llm-arena` (resumable SSE + persistent local history) |
-| **Final `Infra-LLM v2` OpenAI API** | `https://infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b`) | `InferenceService/qwen4-35b-a3b-eval` ([`01g-vllm-final-serve.yaml`](platform/infersvc/01g-vllm-final-serve.yaml), vLLM TP=4) |
+| **Side-by-Side Comparison Arena (Web UI)** | `https://infra-llm-arena.dev1.bz1.paratera.com:2233` | `Deployment/infra-llm-arena` + `HTTPRoute/infra-llm-arena` (Hybrid BM25 RAG + resumable SSE + local history) |
+| **Final `Infra-LLM v3` OpenAI API** | `https://infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b`) | `InferenceService/qwen4-35b-a3b-eval` ([`01g-vllm-final-serve.yaml`](platform/infersvc/01g-vllm-final-serve.yaml), vLLM TP=4) |
 | **Base `Qwen/Qwen4-35B-A3B` OpenAI API** | `https://infra-llm-base.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b-base`) | `InferenceService/qwen4-35b-a3b-base` ([`01h-vllm-base-serve.yaml`](platform/infersvc/01h-vllm-base-serve.yaml), vLLM TP=4) |
 
 ## Roadmap
