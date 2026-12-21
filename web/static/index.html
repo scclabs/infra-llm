@@ -1,0 +1,1321 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Infra-LLM Arena — Base vs Infra-LLM v2 实时对比</title>
+<style>
+  :root[data-theme="dark"] {
+    --bg: #0b0e14;
+    --bg-elev: #111621;
+    --bg-panel: #151b28;
+    --bg-code: #0d1117;
+    --bg-hover: #1c2436;
+    --border: #232d42;
+    --border-strong: #31405e;
+    --fg: #e6edf7;
+    --fg-muted: #93a1b8;
+    --fg-dim: #66758f;
+    --base-accent: #94a3b8;
+    --base-soft: rgba(148, 163, 184, 0.12);
+    --final-accent: #10b981;
+    --final-soft: rgba(16, 185, 129, 0.13);
+    --brand: #38bdf8;
+    --brand-soft: rgba(56, 189, 248, 0.14);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.14);
+    --err: #ef4444;
+    --err-soft: rgba(239, 68, 68, 0.14);
+    --purple: #a78bfa;
+    --purple-soft: rgba(167, 139, 250, 0.14);
+    --shadow: 0 8px 28px rgba(0, 0, 0, 0.38);
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f6fa;
+    --bg-elev: #ffffff;
+    --bg-panel: #ffffff;
+    --bg-code: #0f172a;
+    --bg-hover: #eef2f8;
+    --border: #dce3ee;
+    --border-strong: #c2cde0;
+    --fg: #0f172a;
+    --fg-muted: #475569;
+    --fg-dim: #64748b;
+    --base-accent: #475569;
+    --base-soft: rgba(71, 85, 105, 0.1);
+    --final-accent: #059669;
+    --final-soft: rgba(5, 150, 105, 0.11);
+    --brand: #0284c7;
+    --brand-soft: rgba(2, 132, 199, 0.11);
+    --warn: #d97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --err: #dc2626;
+    --err-soft: rgba(220, 38, 38, 0.11);
+    --purple: #7c3aed;
+    --purple-soft: rgba(124, 58, 237, 0.11);
+    --shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+  .app {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Header */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .logo {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #0ea5e9, #10b981);
+    display: grid;
+    place-items: center;
+    color: #fff;
+    font-weight: 800;
+    font-size: 15px;
+    letter-spacing: -0.04em;
+    flex-shrink: 0;
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+  .header-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warn);
+    flex-shrink: 0;
+  }
+  .dot.ready { background: var(--final-accent); box-shadow: 0 0 8px rgba(16, 185, 129, 0.65); }
+  .dot.err { background: var(--err); }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    color: var(--fg);
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--final-accent);
+    border-color: var(--final-accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn-primary:hover { filter: brightness(1.08); background: var(--final-accent); }
+  .btn-danger {
+    background: var(--err-soft);
+    border-color: var(--err);
+    color: var(--err);
+  }
+
+  /* Benchmark Strip */
+  .bench-strip {
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+  }
+  .bench-strip.hidden { display: none; }
+  .bench-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    align-items: center;
+  }
+  .bench-metric {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    color: var(--fg-muted);
+  }
+  .bench-metric strong { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .bench-delta {
+    color: var(--final-accent);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Main workspace */
+  main {
+    flex: 1;
+    width: 100%;
+    max-width: 1600px;
+    margin: 0 auto;
+    padding: 18px 20px 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  /* Empty state / Presets */
+  .welcome {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 8px 0;
+  }
+  .welcome-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .welcome h2 { font-size: 15px; font-weight: 600; }
+  .welcome-hint { font-size: 12.5px; color: var(--fg-muted); }
+  .preset-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 1024px) { .preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 640px)  { .preset-grid { grid-template-columns: 1fr; } }
+  .preset-card {
+    text-align: left;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    cursor: pointer;
+    transition: border-color 0.15s, transform 0.12s, background 0.15s;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .preset-card:hover {
+    border-color: var(--brand);
+    background: var(--bg-hover);
+    transform: translateY(-1px);
+  }
+  .preset-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .tag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 5px;
+    letter-spacing: 0.02em;
+  }
+  .tag-ai { background: var(--brand-soft); color: var(--brand); }
+  .tag-linux { background: var(--warn-soft); color: var(--warn); }
+  .tag-k8s { background: var(--purple-soft); color: var(--purple); }
+  .tag-dev { background: var(--final-soft); color: var(--final-accent); }
+  .preset-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .preset-desc {
+    font-size: 12px;
+    color: var(--fg-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* Conversation Turns */
+  .turns {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .turn {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .user-bubble {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--brand);
+    border-radius: 10px;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .user-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+  }
+  .user-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 14px;
+    color: var(--fg);
+  }
+
+  /* Side-by-Side Split */
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    align-items: stretch;
+  }
+  .compare-grid.single { grid-template-columns: 1fr; }
+  @media (max-width: 960px) { .compare-grid { grid-template-columns: 1fr; } }
+
+  .model-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  .model-card.final { border-top: 2px solid var(--final-accent); }
+  .model-card.base  { border-top: 2px solid var(--base-accent); }
+
+  .card-header {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-elev);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .card-name {
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+  .card-badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  .card-badge.base { background: var(--base-soft); color: var(--base-accent); }
+  .card-badge.final { background: var(--final-soft); color: var(--final-accent); }
+  .state-chip {
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .spinner {
+    width: 11px;
+    height: 11px;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--brand);
+    border-radius: 50%;
+    animation: spin 0.75s linear infinite;
+    display: inline-block;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .card-body {
+    padding: 14px 16px;
+    flex: 1;
+    min-height: 120px;
+    overflow-wrap: anywhere;
+  }
+
+  /* Collapsible <think> */
+  details.think-box {
+    margin-bottom: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-elev);
+    overflow: hidden;
+  }
+  details.think-box summary {
+    padding: 7px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--purple);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  details.think-box summary::-webkit-details-marker { display: none; }
+  .think-content {
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+    font-size: 12.5px;
+    color: var(--fg-muted);
+    white-space: pre-wrap;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  /* Markdown rendering */
+  .md h1, .md h2, .md h3, .md h4 {
+    margin: 14px 0 6px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--fg);
+  }
+  .md h1 { font-size: 17px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+  .md h2 { font-size: 15.5px; }
+  .md h3 { font-size: 14.5px; }
+  .md h4 { font-size: 13.5px; }
+  .md p { margin: 0 0 9px; }
+  .md ul, .md ol { margin: 0 0 10px 20px; }
+  .md li { margin-bottom: 4px; }
+  .md blockquote {
+    border-left: 3px solid var(--border-strong);
+    padding: 4px 10px;
+    margin: 8px 0;
+    color: var(--fg-muted);
+    background: var(--bg-elev);
+    border-radius: 0 6px 6px 0;
+  }
+  .md code.inline {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-hover);
+    border: 1px solid var(--border);
+  }
+  .md .code-wrap {
+    margin: 10px 0;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    background: var(--bg-code);
+  }
+  .md .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 11px;
+    color: #94a3b8;
+  }
+  .md .copy-btn {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .md .copy-btn:hover { background: rgba(255, 255, 255, 0.1); }
+  .md pre {
+    padding: 11px 12px;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.3px;
+    line-height: 1.5;
+    color: #e2e8f0;
+  }
+  .md .tbl-wrap { overflow-x: auto; margin: 10px 0; }
+  .md table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  .md th, .md td {
+    border: 1px solid var(--border);
+    padding: 6px 9px;
+    text-align: left;
+  }
+  .md th { background: var(--bg-elev); font-weight: 600; }
+  .md hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+
+  .error-box {
+    background: var(--err-soft);
+    border: 1px solid var(--err);
+    color: var(--err);
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 12.5px;
+  }
+
+  /* Telemetry + Verification Footer */
+  .card-footer {
+    padding: 9px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-elev);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .stats-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+  .verify-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .v-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .v-badge.pass { background: var(--final-soft); color: var(--final-accent); }
+  .v-badge.fail { background: var(--err-soft); color: var(--err); }
+
+  /* Turn Delta Summary Bar */
+  .delta-bar {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 8px 14px;
+    font-size: 12px;
+    color: var(--fg-muted);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .delta-bar strong { color: var(--fg); }
+
+  /* Sticky Composer */
+  .composer-shell {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 35;
+    background: linear-gradient(to top, var(--bg) 78%, transparent);
+    padding: 12px 20px 16px;
+  }
+  .composer {
+    max-width: 1560px;
+    margin: 0 auto;
+    background: var(--bg-elev);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    padding: 10px 12px;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .composer textarea {
+    width: 100%;
+    border: none;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: var(--fg);
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.5;
+    min-height: 44px;
+    max-height: 160px;
+  }
+  .composer-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .ctrl-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+  .ctrl-pill select {
+    background: transparent;
+    border: none;
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 600;
+    outline: none;
+    cursor: pointer;
+  }
+  .ctrl-pill select option { background: var(--bg-elev); color: var(--fg); }
+  .toggle-btn {
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    color: var(--fg-muted);
+    padding: 4px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .toggle-btn.active {
+    background: var(--purple-soft);
+    border-color: var(--purple);
+    color: var(--purple);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <div class="logo">IL</div>
+      <div>
+        <div class="brand-title">
+          Infra-LLM Arena
+          <span class="card-badge final">bz1-dev1 · 8×RTX 5090</span>
+        </div>
+        <div class="brand-sub">Base Qwen/Qwen4-35B-A3B vs Final Infra-LLM v2（Dual-Mode RFT + RLVR-DPO）实时同屏对比</div>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="status-pill" id="pill-base" title="Base 模型后端状态">
+        <span class="dot" id="dot-base"></span>
+        <span>Base: <strong id="txt-base">检测中…</strong></span>
+      </div>
+      <div class="status-pill" id="pill-final" title="Infra-LLM v2 后端状态">
+        <span class="dot" id="dot-final"></span>
+        <span>Infra-LLM v2: <strong id="txt-final">检测中…</strong></span>
+      </div>
+      <button class="btn" id="btn-bench" title="折叠/展开 InfraBench v1 基准数据">基准对比</button>
+      <button class="btn" id="btn-clear" title="清空当前对比会话">新对比</button>
+      <button class="btn" id="btn-theme" title="切换深浅色主题">浅色</button>
+    </div>
+  </header>
+
+  <div class="bench-strip" id="bench-strip">
+    <div class="bench-items">
+      <span class="bench-metric"><strong>InfraBench v1 (40 题)</strong></span>
+      <span class="bench-metric">总分: <strong>67.3%</strong> → <strong class="bench-delta">88.6% (+21.3)</strong></span>
+      <span class="bench-metric">代码可执行: <strong>37.5%</strong> → <strong class="bench-delta">84.4% (2.25×)</strong></span>
+      <span class="bench-metric">AI Infra: <strong>58.0%</strong> → <strong class="bench-delta">82.0%</strong></span>
+      <span class="bench-metric">Linux/eBPF: <strong>63.6%</strong> → <strong class="bench-delta">88.4%</strong></span>
+      <span class="bench-metric">K8s Ops: <strong>74.8%</strong> → <strong class="bench-delta">91.2%</strong></span>
+      <span class="bench-metric">Infra Dev: <strong>72.8%</strong> → <strong class="bench-delta">92.8%</strong></span>
+    </div>
+    <span class="bench-metric">逼近 Gemini 4 Carbon (97.2%) <strong class="bench-delta">71.2% 差距已收敛</strong></span>
+  </div>
+
+  <main>
+    <section class="welcome" id="welcome">
+      <div class="welcome-head">
+        <h2>典型生产基础设施对比场景（点击一键同时提问两个模型）</h2>
+        <span class="welcome-hint">支持流式输出对比、&lt;think&gt; 双模切换，以及响应结束后的自动代码语法校验（bash -n / YAML / Go / 围栏完整度）</span>
+      </div>
+      <div class="preset-grid" id="preset-grid"></div>
+    </section>
+
+    <section class="turns" id="turns"></section>
+  </main>
+
+  <div class="composer-shell">
+    <div class="composer">
+      <textarea
+        id="prompt-input"
+        rows="2"
+        placeholder="输入 Linux / 存储 / 网络 eBPF / RoCEv2 / Kubernetes / Go Operator 问题，同时发送给 Base 与 Infra-LLM v2 对比（Enter 发送，Shift+Enter 换行）…"
+      ></textarea>
+      <div class="composer-bar">
+        <div class="controls">
+          <button type="button" class="toggle-btn" id="btn-think" title="切换 Qwen4 双模推理">⚡ 非思考模式 (OFF)</button>
+          <label class="ctrl-pill">
+            对比模式
+            <select id="sel-mode">
+              <option value="both" selected>双模型同时对比</option>
+              <option value="final">仅 Infra-LLM v2</option>
+              <option value="base">仅 Base Qwen4</option>
+            </select>
+          </label>
+          <label class="ctrl-pill">
+            Max Tokens
+            <select id="sel-max-tokens">
+              <option value="1024">1024</option>
+              <option value="2048" selected>2048</option>
+              <option value="3072">3072</option>
+            </select>
+          </label>
+          <label class="ctrl-pill">
+            Temp
+            <select id="sel-temp">
+              <option value="0.0">0.0</option>
+              <option value="0.2" selected>0.2</option>
+              <option value="0.6">0.6</option>
+            </select>
+          </label>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn btn-danger" id="btn-stop" style="display:none;">停止生成</button>
+          <button type="button" class="btn btn-primary" id="btn-send">同时发送对比 ↵</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const state = {
+    enableThinking: false,
+    running: false,
+    controllers: [],
+    systemPrompt: "You are a Principal Infrastructure & AI Infrastructure Engineer specializing in Linux kernel, storage, networking/eBPF/RoCEv2, Kubernetes, GPU clusters, and Go operators. Provide rigorous, concrete, production-ready diagnosis and code.",
+    history: { base: [], final: [] },
+    presets: [],
+    models: {},
+    turnCounter: 0,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(str) {
+    return str
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function renderInline(text) {
+    let s = escapeHtml(text);
+    s = s.replace(/`([^`\n]+)`/g, '<code class="inline">$1</code>');
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+    return s;
+  }
+
+  function renderMarkdown(raw) {
+    if (!raw) return "";
+    const lines = raw.replace(/\r\n/g, "\n").split("\n");
+    let html = "";
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      // Fenced code block
+      const fenceMatch = line.match(/^[ \t]*```([a-zA-Z0-9_+-]*)[ \t]*$/);
+      if (fenceMatch) {
+        const lang = fenceMatch[1] || "text";
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !/^[ \t]*```[ \t]*$/.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        const codeText = codeLines.join("\n");
+        const encoded = encodeURIComponent(codeText);
+        html += `<div class="code-wrap"><div class="code-head"><span class="mono">${escapeHtml(lang)}</span><button type="button" class="copy-btn" data-code="${encoded}">复制</button></div><pre><code>${escapeHtml(codeText)}</code></pre></div>`;
+        continue;
+      }
+
+      // Blank line
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^[-*_]{3,}\s*$/.test(line.trim())) {
+        html += "<hr />";
+        i++;
+        continue;
+      }
+
+      // Heading
+      const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        const lvl = hMatch[1].length;
+        html += `<h${lvl}>${renderInline(hMatch[2])}</h${lvl}>`;
+        i++;
+        continue;
+      }
+
+      // Table
+      if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const parseRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        const headers = parseRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+          rows.push(parseRow(lines[i]));
+          i++;
+        }
+        html += '<div class="tbl-wrap"><table><thead><tr>'
+          + headers.map((h) => `<th>${renderInline(h)}</th>`).join("")
+          + "</tr></thead><tbody>"
+          + rows.map((r) => "<tr>" + r.map((c) => `<td>${renderInline(c)}</td>`).join("") + "</tr>").join("")
+          + "</tbody></table></div>";
+        continue;
+      }
+
+      // Blockquote
+      if (/^\s*>\s?/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+          i++;
+        }
+        html += `<blockquote>${qLines.map(renderInline).join("<br />")}</blockquote>`;
+        continue;
+      }
+
+      // Unordered list
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^\s*[-*+]\s+/, ""));
+          i++;
+        }
+        html += "<ul>" + items.map((it) => `<li>${renderInline(it)}</li>`).join("") + "</ul>";
+        continue;
+      }
+
+      // Ordered list
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
+          i++;
+        }
+        html += "<ol>" + items.map((it) => `<li>${renderInline(it)}</li>`).join("") + "</ol>";
+        continue;
+      }
+
+      // Paragraph
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^[ \t]*```/.test(lines[i]) &&
+        !/^#{1,4}\s+/.test(lines[i]) &&
+        !/^\s*[-*+]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i]) &&
+        !/^\s*>\s?/.test(lines[i])
+      ) {
+        pLines.push(lines[i]);
+        i++;
+      }
+      html += `<p>${pLines.map(renderInline).join("<br />")}</p>`;
+    }
+    return html;
+  }
+
+  function splitThink(raw) {
+    if (!raw) return { think: "", answer: "", inThink: false };
+    // Empty <think></think> prefix emitted by Qwen4 non-thinking mode
+    if (raw.startsWith("<think></think>")) {
+      return { think: "", answer: raw.slice("<think></think>".length).replace(/^\n+/, ""), inThink: false };
+    }
+    if (raw.startsWith("<think>")) {
+      const endIdx = raw.indexOf("</think>");
+      if (endIdx === -1) {
+        return { think: raw.slice("<think>".length), answer: "", inThink: true };
+      }
+      return {
+        think: raw.slice("<think>".length, endIdx).trim(),
+        answer: raw.slice(endIdx + "</think>".length).replace(/^\n+/, ""),
+        inThink: false,
+      };
+    }
+    return { think: "", answer: raw, inThink: false };
+  }
+
+  function renderPresets(presets) {
+    const grid = $("preset-grid");
+    grid.innerHTML = "";
+    presets.forEach((p) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "preset-card";
+      btn.innerHTML = `
+        <div class="preset-top">
+          <span class="tag tag-${escapeHtml(p.tag)}">${escapeHtml(p.domain)}</span>
+          <span style="font-size:11px;color:var(--fg-dim);">点击发送 ↗</span>
+        </div>
+        <div class="preset-title">${escapeHtml(p.title)}</div>
+        <div class="preset-desc">${escapeHtml(p.prompt)}</div>
+      `;
+      btn.addEventListener("click", () => {
+        if (state.running) return;
+        $("prompt-input").value = p.prompt;
+        sendPrompt();
+      });
+      grid.appendChild(btn);
+    });
+  }
+
+  async function refreshStatus() {
+    try {
+      const res = await fetch("/api/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.models = data.models || {};
+      if (data.default_system_prompt) state.systemPrompt = data.default_system_prompt;
+      if (data.presets && state.presets.length === 0) {
+        state.presets = data.presets;
+        renderPresets(data.presets);
+      }
+      ["base", "final"].forEach((k) => {
+        const m = state.models[k];
+        const dot = $(`dot-${k}`);
+        const txt = $(`txt-${k}`);
+        if (!m) return;
+        if (m.ready) {
+          dot.className = "dot ready";
+          txt.textContent = `Ready (${m.latency_ms}ms)`;
+        } else {
+          dot.className = "dot";
+          txt.textContent = "加载中…";
+        }
+      });
+    } catch (_) {
+      // ignore transient network error
+    }
+  }
+
+  function createModelCard(turnId, key) {
+    const isFinal = key === "final";
+    const card = document.createElement("div");
+    card.className = `model-card ${key}`;
+    card.innerHTML = `
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="card-name">${isFinal ? "Infra-LLM v2 (Final)" : "Base Qwen/Qwen4-35B-A3B"}</span>
+          <span class="card-badge ${key}">${isFinal ? "Dual-Mode RFT + RLVR · 88.6%" : "Zero-shot Base · 67.3%"}</span>
+        </div>
+        <span class="state-chip" id="state-${turnId}-${key}"><span class="spinner"></span>等待首 Token…</span>
+      </div>
+      <div class="card-body" id="body-${turnId}-${key}">
+        <div style="color:var(--fg-dim);font-size:12.5px;">正在连接推理引擎并流式生成…</div>
+      </div>
+      <div class="card-footer">
+        <div class="stats-row" id="stats-${turnId}-${key}">
+          <span>TTFT: —</span>
+          <span>耗时: 0.0s</span>
+          <span>字数: 0</span>
+        </div>
+        <div class="verify-row" id="verify-${turnId}-${key}"></div>
+      </div>
+    `;
+    return card;
+  }
+
+  function updateCardRender(turnId, key, ctx) {
+    const bodyEl = $(`body-${turnId}-${key}`);
+    const statsEl = $(`stats-${turnId}-${key}`);
+    const { think, answer, inThink } = splitThink(ctx.rawText);
+
+    let html = "";
+    if (think || inThink) {
+      const openAttr = inThink ? " open" : "";
+      const label = inThink ? `正在深度思考… (${think.length} 字符)` : `深度思考过程 (${think.length} 字符 · 点击展开)`;
+      html += `<details class="think-box"${openAttr}><summary><span>🧠 ${label}</span><span>▾</span></summary><div class="think-content">${escapeHtml(think)}</div></details>`;
+    }
+    if (answer) {
+      html += `<div class="md">${renderMarkdown(answer)}</div>`;
+    } else if (!think && !inThink && !ctx.error) {
+      html += `<div style="color:var(--fg-dim);font-size:12.5px;">等待生成正文…</div>`;
+    }
+    if (ctx.error) {
+      html += `<div class="error-box">请求异常：${escapeHtml(ctx.error)}</div>`;
+    }
+    bodyEl.innerHTML = html;
+
+    const elapsed = (performance.now() - ctx.startMs) / 1000;
+    const ttftText = ctx.ttftMs !== null ? `${(ctx.ttftMs / 1000).toFixed(2)}s` : "—";
+    const tok = ctx.completionTokens || 0;
+    const tps = tok > 0 && elapsed > 0.2 ? ` · ${(tok / elapsed).toFixed(1)} tok/s` : "";
+    const tokStr = tok > 0 ? `<span>Tokens: ${tok}${tps}</span>` : "";
+    statsEl.innerHTML = `
+      <span>TTFT: ${ttftText}</span>
+      <span>耗时: ${elapsed.toFixed(1)}s</span>
+      ${tokStr}
+      <span>正文: ${answer.length} 字</span>
+    `;
+  }
+
+  function renderVerifyBadges(turnId, key, verify) {
+    const el = $(`verify-${turnId}-${key}`);
+    if (!verify || !verify.checks || verify.checks.length === 0) {
+      el.innerHTML = "";
+      return;
+    }
+    el.innerHTML = verify.checks
+      .map(
+        (c) =>
+          `<span class="v-badge ${c.passed ? "pass" : "fail"}" title="${escapeHtml(c.detail || "")}">${
+            c.passed ? "✓" : "✗"
+          } ${escapeHtml(c.label)}</span>`
+      )
+      .join("");
+  }
+
+  async function streamOne(turnId, key, messages, opts, controller) {
+    const ctx = {
+      rawText: "",
+      startMs: performance.now(),
+      ttftMs: null,
+      completionTokens: 0,
+      verify: null,
+      error: null,
+      done: false,
+    };
+    const stateEl = $(`state-${turnId}-${key}`);
+    let rafPending = false;
+    const scheduleRender = () => {
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(() => {
+        rafPending = false;
+        updateCardRender(turnId, key, ctx);
+      });
+    };
+
+    try {
+      const res = await fetch("/api/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target: key,
+          messages,
+          enable_thinking: opts.enableThinking,
+          max_tokens: opts.maxTokens,
+          temperature: opts.temperature,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`HTTP ${res.status}: ${errText.slice(0, 240)}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split("\n");
+        buf = parts.pop() || "";
+
+        for (const rawLine of parts) {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          let evt;
+          try {
+            evt = JSON.parse(payload);
+          } catch (_) {
+            continue;
+          }
+          if (evt.error) {
+            ctx.error = evt.error;
+            scheduleRender();
+            continue;
+          }
+          if (evt.arena_verify) {
+            ctx.verify = evt.arena_verify;
+            renderVerifyBadges(turnId, key, ctx.verify);
+            continue;
+          }
+          if (evt.usage && typeof evt.usage.completion_tokens === "number") {
+            ctx.completionTokens = evt.usage.completion_tokens;
+          }
+          const delta = evt.choices && evt.choices[0] && evt.choices[0].delta;
+          if (delta && typeof delta.content === "string" && delta.content.length > 0) {
+            if (ctx.ttftMs === null) {
+              ctx.ttftMs = performance.now() - ctx.startMs;
+              stateEl.innerHTML = `<span class="spinner"></span>流式输出中…`;
+            }
+            ctx.rawText += delta.content;
+            scheduleRender();
+          }
+        }
+      }
+      ctx.done = true;
+      updateCardRender(turnId, key, ctx);
+      if (ctx.error) {
+        stateEl.innerHTML = `<span style="color:var(--err);">失败</span>`;
+      } else {
+        const secs = ((performance.now() - ctx.startMs) / 1000).toFixed(1);
+        stateEl.innerHTML = `<span style="color:var(--final-accent);">●</span> 完成 (${secs}s)`;
+        const { answer } = splitThink(ctx.rawText);
+        state.history[key].push({ role: "assistant", content: answer || ctx.rawText });
+      }
+    } catch (err) {
+      if (err.name === "AbortError") {
+        stateEl.textContent = "已停止";
+      } else {
+        ctx.error = err.message || String(err);
+        stateEl.innerHTML = `<span style="color:var(--err);">异常</span>`;
+      }
+      updateCardRender(turnId, key, ctx);
+    }
+    return ctx;
+  }
+
+  function renderTurnDelta(turnEl, baseCtx, finalCtx) {
+    if (!baseCtx || !finalCtx || baseCtx.error || finalCtx.error) return;
+    const baseAns = splitThink(baseCtx.rawText).answer;
+    const finalAns = splitThink(finalCtx.rawText).answer;
+    const lenDiffPct = baseAns.length > 0 ? Math.round(((finalAns.length - baseAns.length) / baseAns.length) * 100) : 0;
+    const lenSign = lenDiffPct > 0 ? `+${lenDiffPct}%` : `${lenDiffPct}%`;
+
+    const bVer = baseCtx.verify && baseCtx.verify.checks.length > 0
+      ? (baseCtx.verify.all_passed ? "✓ 全部通过" : "✗ 存在失败/截断")
+      : "无代码块";
+    const fVer = finalCtx.verify && finalCtx.verify.checks.length > 0
+      ? (finalCtx.verify.all_passed ? "✓ 全部通过" : "✗ 存在失败/截断")
+      : "无代码块";
+
+    const bar = document.createElement("div");
+    bar.className = "delta-bar";
+    bar.innerHTML = `
+      <div><strong>本轮对比小结</strong> · 正文长度：Base <strong>${baseAns.length}</strong> vs Infra-LLM v2 <strong>${finalAns.length}</strong>（${lenSign}）</div>
+      <div>自动代码校验：Base <strong>${bVer}</strong> · Infra-LLM v2 <strong style="color:var(--final-accent);">${fVer}</strong></div>
+    `;
+    turnEl.appendChild(bar);
+  }
+
+  async function sendPrompt() {
+    const input = $("prompt-input");
+    const text = input.value.trim();
+    if (!text || state.running) return;
+
+    const mode = $("sel-mode").value;
+    const targets = mode === "both" ? ["base", "final"] : [mode];
+    const opts = {
+      enableThinking: state.enableThinking,
+      maxTokens: parseInt($("sel-max-tokens").value, 10),
+      temperature: parseFloat($("sel-temp").value),
+    };
+
+    input.value = "";
+    input.style.height = "auto";
+    $("welcome").style.display = "none";
+
+    const turnId = ++state.turnCounter;
+    const turnEl = document.createElement("div");
+    turnEl.className = "turn";
+
+    const bubble = document.createElement("div");
+    bubble.className = "user-bubble";
+    bubble.innerHTML = `
+      <div class="user-meta">
+        <span><strong>提问 #${turnId}</strong></span>
+        <span class="mono">Thinking=${opts.enableThinking ? "ON" : "OFF"} · max_tokens=${opts.maxTokens} · temp=${opts.temperature}</span>
+      </div>
+      <div class="user-text">${escapeHtml(text)}</div>
+    `;
+    turnEl.appendChild(bubble);
+
+    const grid = document.createElement("div");
+    grid.className = `compare-grid${targets.length === 1 ? " single" : ""}`;
+    targets.forEach((k) => grid.appendChild(createModelCard(turnId, k)));
+    turnEl.appendChild(grid);
+
+    $("turns").appendChild(turnEl);
+    turnEl.scrollIntoView({ behavior: "smooth", block: "start" });
+
+    state.running = true;
+    state.controllers = [];
+    $("btn-send").disabled = true;
+    $("btn-stop").style.display = "inline-flex";
+
+    const promises = targets.map((key) => {
+      if (state.history[key].length === 0) {
+        state.history[key].push({ role: "system", content: state.systemPrompt });
+      }
+      state.history[key].push({ role: "user", content: text });
+      const controller = new AbortController();
+      state.controllers.push(controller);
+      return streamOne(turnId, key, [...state.history[key]], opts, controller);
+    });
+
+    const results = await Promise.all(promises);
+    if (targets.length === 2) {
+      renderTurnDelta(turnEl, results[0], results[1]);
+    }
+
+    state.running = false;
+    state.controllers = [];
+    $("btn-send").disabled = false;
+    $("btn-stop").style.display = "none";
+  }
+
+  // Copy button delegation
+  document.addEventListener("click", async (e) => {
+    const btn = e.target.closest(".copy-btn");
+    if (!btn) return;
+    try {
+      await navigator.clipboard.writeText(decodeURIComponent(btn.dataset.code || ""));
+      btn.textContent = "已复制 ✓";
+      setTimeout(() => (btn.textContent = "复制"), 1500);
+    } catch (_) {
+      btn.textContent = "复制失败";
+    }
+  });
+
+  // UI event bindings
+  $("btn-send").addEventListener("click", sendPrompt);
+  $("btn-stop").addEventListener("click", () => {
+    state.controllers.forEach((c) => c.abort());
+  });
+  $("btn-think").addEventListener("click", () => {
+    state.enableThinking = !state.enableThinking;
+    const btn = $("btn-think");
+    btn.classList.toggle("active", state.enableThinking);
+    btn.textContent = state.enableThinking ? "🧠 深度思考模式 (ON)" : "⚡ 非思考模式 (OFF)";
+  });
+  $("btn-clear").addEventListener("click", () => {
+    if (state.running) state.controllers.forEach((c) => c.abort());
+    state.history = { base: [], final: [] };
+    state.turnCounter = 0;
+    $("turns").innerHTML = "";
+    $("welcome").style.display = "";
+  });
+  $("btn-bench").addEventListener("click", () => {
+    $("bench-strip").classList.toggle("hidden");
+  });
+  $("btn-theme").addEventListener("click", () => {
+    const root = document.documentElement;
+    const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    $("btn-theme").textContent = next === "dark" ? "浅色" : "深色";
+  });
+  $("prompt-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendPrompt();
+    }
+  });
+  $("prompt-input").addEventListener("input", (e) => {
+    e.target.style.height = "auto";
+    e.target.style.height = Math.min(e.target.scrollHeight, 160) + "px";
+  });
+
+  refreshStatus();
+  setInterval(refreshStatus, 10000);
+})();
+</script>
+</body>
+</html>

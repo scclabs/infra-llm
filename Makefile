@@ -2,7 +2,7 @@ SHELL := /bin/bash
 KUBE_CONTEXT ?= bz1-dev1
 NAMESPACE ?= infra-llm
 
-.PHONY: help cluster-status check-nodes check-platform validate-manifests
+.PHONY: help cluster-status check-nodes check-platform validate-manifests deploy-arena
 
 help:
 	@echo "scclabs/infra-llm targets:"
@@ -10,6 +10,7 @@ help:
 	@echo "  make check-nodes         - Detailed GPU node taints, conditions, and capacity"
 	@echo "  make check-platform      - List ModelHub, DataDock, TrainTask, InferenceService resources"
 	@echo "  make validate-manifests  - Client/server schema dry-run of platform YAML manifests"
+	@echo "  make deploy-arena        - Update Arena ConfigMap and roll out the side-by-side comparison web app"
 
 cluster-status: check-nodes check-platform
 
@@ -48,3 +49,12 @@ validate-manifests:
 		done; \
 	fi
 	@echo "All platform manifests validated cleanly."
+
+deploy-arena:
+	kubectl --context $(KUBE_CONTEXT) -n $(NAMESPACE) create configmap infra-llm-arena-app \
+		--from-file=server.py=web/server.py \
+		--from-file=index.html=web/static/index.html \
+		--dry-run=client -o yaml | kubectl --context $(KUBE_CONTEXT) apply -f -
+	kubectl --context $(KUBE_CONTEXT) apply -f platform/web/arena.yaml
+	kubectl --context $(KUBE_CONTEXT) -n $(NAMESPACE) rollout restart deployment/infra-llm-arena
+	kubectl --context $(KUBE_CONTEXT) -n $(NAMESPACE) rollout status deployment/infra-llm-arena --timeout=120s

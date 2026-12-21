@@ -1,0 +1,21 @@
+# Expose Base Qwen/Qwen4-35B-A3B (`infra-llm/qwen4-35b-a3b-base`) through the shared
+# Gateway API (`gateway-system/shared`, sectionName `https`).
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: ModelRoute
+metadata:
+  name: infra-llm-base-route
+  namespace: infra-llm
+spec:
+  modelName: infra-llm/qwen4-35b-a3b-base
+  visibility: Public
+  requestTimeoutSeconds: 900
+  backendRequestTimeoutSeconds: 900
+  gatewayRef:
+    namespace: gateway-system
+    name: shared
+  hostnames:
+    - qwen4-base.infra-llm.dev1.bz1.paratera.com
+  backends:
+    - serviceRef:
+        name: qwen4-35b-a3b-base
+      weight: 100

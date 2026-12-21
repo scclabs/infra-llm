@@ -72,6 +72,16 @@ Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`mo
 - **71.2% of the gap to Gemini 4 Carbon closed** (and **2.25×** higher executable code verification pass rate vs. Base `Qwen4-35B-A3B`), with **24/40 perfect `1.000` scores** and zero domain regressions.
 - See [`experiments/README.md`](experiments/README.md) and [`experiments/log/2026-12-20-004-m4-rlvr-v2.md`](experiments/log/2026-12-20-004-m4-rlvr-v2.md) for full training curves, ablations, and error analysis.
 
+## Live Dual-Model Serving & Side-by-Side Comparison Arena (`bz1-dev1`)
+
+Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelHub `v1`) and **Final `Infra-LLM v2`** (4× RTX 5090, PVC merged checkpoint) are deployed simultaneously on `bz1-dev1` alongside an interactive side-by-side comparison Web Arena ([`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
+
+| Service | URL (`agentgateway` HTTPS) | `InferenceService` / Backend |
+| --- | --- | --- |
+| **Side-by-Side Comparison Arena (Web UI)** | `https://arena.infra-llm.dev1.bz1.paratera.com:2233` | `Deployment/infra-llm-arena` + `HTTPRoute/infra-llm-arena` |
+| **Final `Infra-LLM v2` OpenAI API** | `https://qwen4.infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b`) | `InferenceService/qwen4-35b-a3b-eval` ([`01e-swift-rlvr-v2-eval.yaml`](platform/infersvc/01e-swift-rlvr-v2-eval.yaml)) |
+| **Base `Qwen/Qwen4-35B-A3B` OpenAI API** | `https://qwen4-base.infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b-base`) | `InferenceService/qwen4-35b-a3b-base` ([`01f-swift-base-serve.yaml`](platform/infersvc/01f-swift-base-serve.yaml)) |
+
 ## Roadmap
 
 - [x] **M0: Bootstrap & Cluster Audit** — Open-source repo initialized, `Qwen4-35B-A3B` selected, `bz1-dev1` platform stack audited.
