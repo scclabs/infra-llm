@@ -1,14 +1,12 @@
-# Reference ClusterModel template for Qwen/Qwen4-35B-A3B.
-# Note: Typically auto-registered by ModelSyncJob (`sync-qwen4-35b-a3b-v1`).
-# `defaultVersion` is omitted while version `v1` is in `Preparing` state
-# (enforced by ModelHub CEL validation) and set once `v1` transitions to `Ready`.
+# Published ClusterModel manifest for Qwen/Qwen4-35B-A3B (auto-populated by ModelSyncJob `sync-qwen4-35b-a3b-v1`).
 apiVersion: modelhub.scclabs.dev/v1alpha1
 kind: ClusterModel
 metadata:
   name: qwen4-35b-a3b
 spec:
-  displayName: Qwen4-35B-A3B (MoE, BF16)
+  displayName: Qwen4-35B-A3B (MoE, BF16, Apache-2.0)
   category: VLM
+  defaultVersion: v1
   tags:
     - qwen4
     - moe
@@ -17,17 +15,18 @@ spec:
   artifactType: FullWeight
   versions:
     - version: v1
-      state: Preparing
+      state: Ready
+      size: 105.9GiB
+      fileCount: 54
+      shardCount: 33
+      digest: sha256:5eb6e0cf7fe2111a37c3bc5b1b26fef6df4390d80a43675cbf4a034bd8ac3981
       servingProfile:
         architecture: Qwen4MoeForConditionalGeneration
-        parameterSize: 35B-A3B
+        parameterSize: 33.5B
         precision: BF16
         serializationFormat: safetensors
-        minVRAMGiB: 80
+        minVRAMGiB: 122
         maxPositionEmbeddings: 1048576
-        hasChatTemplate: true
+        requiresTrustRemoteCode: true
         recommendedEngine: vllm
-        recommendedTensorParallel: 4
-      lineage:
-        sourceType: HuggingFace
-        externalRevision: Qwen/Qwen4-35B-A3B
+        recommendedTensorParallel: 2

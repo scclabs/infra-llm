@@ -1,0 +1,74 @@
+# M3 SFT v1 Eval Serving via scclabs/infersvc v0.6.1 (`engine.type: custom`)
+# Dogfoods direct shared-PVC checkpoint hot-switching (`modelRef.pvcName` + `subPath` +
+# `checkpointSubPath: merged`) without repackaging into ModelHub, using `ms-swift 4.6.2`
+# (`--infer_backend=transformers --max_batch_size=4`) on 4× RTX 5090.
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: qwen4-35b-a3b-eval
+  namespace: infra-llm
+spec:
+  displayName: Qwen4-35B-A3B SFT v1 Eval (Shared PVC checkpointSubPath + ms-swift 4.6.2)
+  poolMode: DedicatedTenant
+  queueName: ondemand
+  instanceTypeRef: gpu-5090-4x
+  engine:
+    type: custom
+    image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+    servingPort: 8000
+    command:
+      - python3
+      - -c
+      - 'import sys, transformers.modeling_utils as mu; mu.PreTrainedModel.set_use_kernels = lambda self, *a, **kw: None; _orig_gdm = mu._get_device_map; _mm = {0: "24GiB", 1: "24GiB", 2: "24GiB", 3: "24GiB", "cpu": "400GiB"}; mu._get_device_map = lambda *a, **kw: _orig_gdm(*(a[:2] + (_mm,) + a[3:]), **kw) if len(a) >= 3 else _orig_gdm(*a, **{**kw, "max_memory": _mm}); from swift.pipelines import deploy_main; sys.argv = ["swift-deploy"] + sys.argv[1:]; deploy_main()'
+    args:
+      - --model=/models
+      - --model_type=qwen4_moe
+      - --infer_backend=transformers
+      - --torch_dtype=bfloat16
+      - --experts_impl=grouped_mm
+      - --attn_impl=sdpa
+      - --max_batch_size=4
+      - --host=0.0.0.0
+      - --port=8000
+      - --served_model_name=infra-llm-qwen4-35b-a3b
+    env:
+      - name: NGRAM_EMBEDDING_CPU_OFFLOAD
+        value: "1"
+      - name: PYTORCH_CUDA_ALLOC_CONF
+        value: "expandable_segments:True"
+      - name: HF_HUB_OFFLINE
+        value: "1"
+      - name: TRANSFORMERS_OFFLINE
+        value: "1"
+      - name: TOKENIZERS_PARALLELISM
+        value: "false"
+    probes:
+      startup:
+        enabled: true
+        path: /v1/models
+        initialDelaySeconds: 30
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 60
+      readiness:
+        enabled: true
+        path: /v1/models
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 6
+      liveness:
+        enabled: true
+        path: /v1/models
+        initialDelaySeconds: 30
+        periodSeconds: 30
+        timeoutSeconds: 10
+        failureThreshold: 6
+  modelRef:
+    pvcName: infra-llm-checkpoints
+    subPath: sft-qwen4-35b-a3b-v1
+    checkpointSubPath: merged
+  topology:
+    mode: SingleNode
+    replicas: 1
+    tensorParallelSize: 4

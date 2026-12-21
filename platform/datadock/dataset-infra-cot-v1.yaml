@@ -1,6 +1,5 @@
-# Reference ClusterDataset template for verified Infrastructure CoT & Agentic SFT v1.
-# Published atomically via `datadock-publish` after deterministic verifier filtering.
-# `defaultVersion` is omitted while `v1` is `Preparing` (DataDock CEL rule).
+# Published ClusterDataset manifest for Infra-LLM Verified CoT, RLVR & Dual-Mode RFT corpora.
+# Versions v1..v4 were published atomically via `datadock-publish` after deterministic verifier filtering.
 apiVersion: datadock.scclabs.dev/v1alpha1
 kind: ClusterDataset
 metadata:
@@ -8,6 +7,7 @@ metadata:
 spec:
   displayName: Infra-LLM Verified CoT & Agentic Troubleshooting Corpus
   category: LLM-SFT
+  defaultVersion: v4
   tags:
     - infra
     - linux
@@ -17,4 +17,24 @@ spec:
   poolRef: public-vast
   versions:
     - version: v1
-      state: Preparing
+      state: Ready
+      size: 5.2MiB
+      fileCount: 10
+      digest: sha256:32be93f4224c8ac1391e00ec75dc48f1c622a6c9e1199397afe276ffa1a3ccb5
+      publishedAt: "2026-12-19T16:51:17Z"
+    - version: v2
+      state: Ready
+      size: 5.3MiB
+      fileCount: 6
+      digest: sha256:7c488689bb14389a5ccdc69409cd9b280f6f35d0a43ebbd6641042c2bd33a03c
+      publishedAt: "2026-12-19T16:56:22Z"
+    - version: v3
+      state: Ready
+      size: 5.8MiB
+      fileCount: 7
+      publishedAt: "2026-12-20T11:13:58Z"
+    - version: v4
+      state: Ready
+      size: 10.5MiB
+      fileCount: 9
+      publishedAt: "2026-12-20T12:40:08Z"

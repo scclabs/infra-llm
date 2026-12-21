@@ -1,0 +1,196 @@
+# M4b Final Pipeline (Single-node 8×RTX 5090): Dual-Mode Verified RFT + On-Policy RLVR-DPO v2
+# Fixes the M3/M4a `<think></think>` mode-mismatch verbosity bottleneck discovered in InfraBench v1
+# error analysis by running two sequential stages in a single reproducible TrainTask:
+#   Stage A: Dual-Mode Verified RFT (`train_dualmode_rft.jsonl`, 558 verified trajectories:
+#            244 thinking-ON CoT + 244 thinking-OFF direct Carbon + 70 upsampled on-policy
+#            `exec=True` RLVR completions, `lora_rank=64`, 3 epochs, FSDP2 FULL_STATE_DICT)
+#            -> CPU merge to `/checkpoints/infra-llm-v2-rlvr/stage-a-merged`
+#   Stage B: Stronger On-Policy RLVR-DPO/RPO (`rlvr_onpolicy_dpo.jsonl`, 35 verified pairs,
+#            `lr=5e-5, beta=0.05, rpo_alpha=0.10, lora_rank=32`, 4 epochs)
+#            -> CPU merge to `/checkpoints/infra-llm-v2-rlvr/merged`
+apiVersion: training.scclabs.dev/v1alpha1
+kind: TrainTask
+metadata:
+  name: rlvr-v2-dualmode-qwen4-8gpu
+  namespace: infra-llm
+  labels:
+    kueue.x-k8s.io/queue-name: ondemand
+spec:
+  description: "M4b Infra-LLM v2 (8x RTX 5090): Dual-Mode Verified RFT + On-Policy RLVR-DPO"
+  image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+  podAnnotations:
+    modelhub.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
+    datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v4","mountPath":"/datasets/infra-cot-sft"}]'
+  volumes:
+    - name: checkpoints
+      mountPath: /checkpoints
+      persistentVolumeClaim:
+        claimName: infra-llm-checkpoints
+  checkpoint:
+    dir: /checkpoints/infra-llm-v2-rlvr
+  env:
+    - name: NGRAM_EMBEDDING_CPU_OFFLOAD
+      value: "1"
+    - name: PYTORCH_CUDA_ALLOC_CONF
+      value: "expandable_segments:True"
+    - name: TOKENIZERS_PARALLELISM
+      value: "false"
+    - name: HF_HUB_OFFLINE
+      value: "1"
+    - name: TRANSFORMERS_OFFLINE
+      value: "1"
+    - name: PYTHONPATH
+      value: "/checkpoints/pycompat"
+    - name: MODELSCOPE_CACHE
+      value: "/checkpoints/.cache/modelscope"
+  debug:
+    retainOnFailureSeconds: 1800
+  faultTolerance:
+    autoRestart: true
+    maxRestarts: 2
+    maxRuntimeSeconds: 86400
+  roles:
+    - name: worker
+      replicas: 1
+      podLabels:
+        workspace.scclabs.dev/instance-type: gpu-5090-8x
+      resources:
+        cpu: "88"
+        memory: 900Gi
+        nvidia.com/gpu: "8"
+      script: |
+        set -euo pipefail
+        nvidia-smi -L
+        wc -l /datasets/infra-cot-sft/train_dualmode_rft.jsonl /datasets/infra-cot-sft/val_dualmode_rft.jsonl /datasets/infra-cot-sft/rlvr_onpolicy_dpo.jsonl
+        mkdir -p "${CHECKPOINT_DIR}/stage-a-sft" "${CHECKPOINT_DIR}/stage-b-dpo"
+
+        echo "=== Stage A: Dual-Mode Verified RFT (558 trajectories, 3 epochs) ==="
+        NPROC_PER_NODE=8 \
+        swift sft \
+          --model /models/qwen4-35b-a3b \
+          --model_type qwen4_moe \
+          --tuner_type lora \
+          --torch_dtype bfloat16 \
+          --experts_impl grouped_mm \
+          --freeze_vit true \
+          --freeze_aligner true \
+          --dataset /datasets/infra-cot-sft/train_dualmode_rft.jsonl \
+          --val_dataset /datasets/infra-cot-sft/val_dualmode_rft.jsonl \
+          --num_train_epochs 3 \
+          --per_device_train_batch_size 1 \
+          --per_device_eval_batch_size 1 \
+          --gradient_accumulation_steps 2 \
+          --learning_rate 1.2e-4 \
+          --lr_scheduler_type cosine \
+          --warmup_ratio 0.08 \
+          --weight_decay 0.01 \
+          --max_length 8192 \
+          --lora_rank 64 \
+          --lora_alpha 128 \
+          --lora_dropout 0.05 \
+          --target_modules all-linear \
+          --group_by_length true \
+          --attn_impl sdpa \
+          --fsdp /checkpoints/pycompat/fsdp2_full_sd.json \
+          --save_only_model true \
+          --eval_steps 25 \
+          --save_steps 35 \
+          --save_total_limit 3 \
+          --logging_steps 1 \
+          --output_dir "${CHECKPOINT_DIR}/stage-a-sft" \
+          --seed 42
+
+        STAGE_A_CKPT=$(python3 - <<'PY'
+        import glob, os
+        ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "stage-a-sft", "v*-*", "checkpoint-*")), key=os.path.getmtime)
+        ckpts = [c for c in ckpts if os.path.exists(os.path.join(c, "adapter_model.safetensors"))]
+        print(ckpts[-1])
+        PY
+        )
+        echo "Merging Stage A adapter: ${STAGE_A_CKPT} -> ${CHECKPOINT_DIR}/stage-a-merged"
+        rm -rf "${CHECKPOINT_DIR}/stage-a-merged"
+        NGRAM_EMBEDDING_CPU_OFFLOAD=0 \
+        swift export \
+          --model /models/qwen4-35b-a3b \
+          --model_type qwen4_moe \
+          --adapters "${STAGE_A_CKPT}" \
+          --merge_lora true \
+          --device_map cpu \
+          --output_dir "${CHECKPOINT_DIR}/stage-a-merged"
+        for f in /models/qwen4-35b-a3b/*.py /models/qwen4-35b-a3b/tiktoken.model; do
+          [ -e "$f" ] && cp -n "$f" "${CHECKPOINT_DIR}/stage-a-merged/" || true
+        done
+        if [ -d /models/qwen4-35b-a3b/tokenizer-compat ] && [ ! -d "${CHECKPOINT_DIR}/stage-a-merged/tokenizer-compat" ]; then
+          cp -r /models/qwen4-35b-a3b/tokenizer-compat "${CHECKPOINT_DIR}/stage-a-merged/"
+        fi
+
+        echo "=== Stage B: Anchored On-Policy Verifiable RLVR-DPO/RPO (35 verified pairs, 2 epochs) ==="
+        NPROC_PER_NODE=8 \
+        swift rlhf \
+          --rlhf_type dpo \
+          --model "${CHECKPOINT_DIR}/stage-a-merged" \
+          --model_type qwen4_moe \
+          --tuner_type lora \
+          --torch_dtype bfloat16 \
+          --experts_impl grouped_mm \
+          --freeze_vit true \
+          --freeze_aligner true \
+          --dataset /datasets/infra-cot-sft/rlvr_onpolicy_dpo.jsonl \
+          --num_train_epochs 2 \
+          --per_device_train_batch_size 1 \
+          --gradient_accumulation_steps 1 \
+          --learning_rate 1.5e-5 \
+          --lr_scheduler_type cosine \
+          --warmup_ratio 0.15 \
+          --weight_decay 0.01 \
+          --beta 0.1 \
+          --rpo_alpha 0.5 \
+          --max_length 3072 \
+          --lora_rank 32 \
+          --lora_alpha 64 \
+          --lora_dropout 0.05 \
+          --target_modules all-linear \
+          --group_by_length true \
+          --attn_impl sdpa \
+          --fsdp /checkpoints/pycompat/fsdp2_full_sd.json \
+          --save_only_model true \
+          --save_steps 4 \
+          --save_total_limit 3 \
+          --logging_steps 1 \
+          --output_dir "${CHECKPOINT_DIR}/stage-b-dpo" \
+          --seed 42
+
+        STAGE_B_CKPT=$(python3 - <<'PY'
+        import glob, os
+        ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "stage-b-dpo", "v*-*", "checkpoint-*")), key=os.path.getmtime)
+        ckpts = [c for c in ckpts if os.path.exists(os.path.join(c, "adapter_model.safetensors"))]
+        print(ckpts[-1])
+        PY
+        )
+        echo "Merging Final Stage B RLVR v2 adapter: ${STAGE_B_CKPT} -> ${CHECKPOINT_DIR}/merged"
+        rm -rf "${CHECKPOINT_DIR}/merged"
+        NGRAM_EMBEDDING_CPU_OFFLOAD=0 \
+        swift export \
+          --model "${CHECKPOINT_DIR}/stage-a-merged" \
+          --model_type qwen4_moe \
+          --adapters "${STAGE_B_CKPT}" \
+          --merge_lora true \
+          --device_map cpu \
+          --output_dir "${CHECKPOINT_DIR}/merged"
+        for f in /models/qwen4-35b-a3b/*.py /models/qwen4-35b-a3b/tiktoken.model; do
+          [ -e "$f" ] && cp -n "$f" "${CHECKPOINT_DIR}/merged/" || true
+        done
+        if [ -d /models/qwen4-35b-a3b/tokenizer-compat ] && [ ! -d "${CHECKPOINT_DIR}/merged/tokenizer-compat" ]; then
+          cp -r /models/qwen4-35b-a3b/tokenizer-compat "${CHECKPOINT_DIR}/merged/"
+        fi
+        python3 - <<'PY'
+        import json, os
+        idx = json.load(open(os.path.join(os.environ["CHECKPOINT_DIR"], "merged", "model.safetensors.index.json")))
+        wm = idx["weight_map"]
+        ngram = [k for k in wm if "ngram_embedding" in k]
+        print(f"Final Infra-LLM v2 merged checkpoint verified: {len(wm)} weight keys, ngram keys={len(ngram)}")
+        assert ngram, "ERROR: ngram_embedding missing from merged v2 checkpoint!"
+        PY
+        # Reclaim intermediate stage-a-merged 105 GiB weights after final merge passes integrity check
+        rm -rf "${CHECKPOINT_DIR}/stage-a-merged"
+        ls -lh "${CHECKPOINT_DIR}/merged"

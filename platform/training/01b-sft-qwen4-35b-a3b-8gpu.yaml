@@ -35,6 +35,8 @@ spec:
       value: "1"
     - name: PYTHONPATH
       value: "/checkpoints/pycompat"
+    - name: MODELSCOPE_CACHE
+      value: "/checkpoints/.cache/modelscope"
   debug:
     retainOnFailureSeconds: 1800
   faultTolerance:
@@ -83,9 +85,10 @@ spec:
           --lora_alpha 128 \
           --lora_dropout 0.05 \
           --target_modules all-linear \
-          --gradient_checkpointing true \
+          --group_by_length true \
           --attn_impl sdpa \
-          --fsdp fsdp2 \
+          --fsdp /checkpoints/pycompat/fsdp2_full_sd.json \
+          --save_only_model true \
           --eval_steps 10 \
           --save_steps 15 \
           --save_total_limit 3 \
@@ -99,12 +102,13 @@ spec:
         ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "v*-*", "checkpoint-*")), key=os.path.getmtime)
         if not ckpts:
             ckpts = sorted(glob.glob(os.path.join(os.environ["CHECKPOINT_DIR"], "checkpoint-*")), key=os.path.getmtime)
+        ckpts = [c for c in ckpts if os.path.exists(os.path.join(c, "adapter_model.safetensors"))]
         best = ckpts[-1]
         for c in reversed(ckpts):
             st = os.path.join(c, "trainer_state.json")
             if os.path.exists(st):
                 d = json.load(open(st))
-                if d.get("best_model_checkpoint") and os.path.exists(d["best_model_checkpoint"]):
+                if d.get("best_model_checkpoint") and os.path.exists(os.path.join(d["best_model_checkpoint"], "adapter_model.safetensors")):
                     best = d["best_model_checkpoint"]
                     break
         print(best)
@@ -112,10 +116,26 @@ spec:
         )
         echo "Merging adapter: ${BEST_CKPT} -> ${CHECKPOINT_DIR}/merged"
         rm -rf "${CHECKPOINT_DIR}/merged"
+        NGRAM_EMBEDDING_CPU_OFFLOAD=0 \
         swift export \
           --model /models/qwen4-35b-a3b \
           --model_type qwen4_moe \
           --adapters "${BEST_CKPT}" \
           --merge_lora true \
+          --device_map cpu \
           --output_dir "${CHECKPOINT_DIR}/merged"
-        ls -lh "${CHECKPOINT_DIR}/merged" | head -n 20
+        for f in /models/qwen4-35b-a3b/*.py /models/qwen4-35b-a3b/tiktoken.model; do
+          [ -e "$f" ] && cp -n "$f" "${CHECKPOINT_DIR}/merged/" || true
+        done
+        if [ -d /models/qwen4-35b-a3b/tokenizer-compat ] && [ ! -d "${CHECKPOINT_DIR}/merged/tokenizer-compat" ]; then
+          cp -r /models/qwen4-35b-a3b/tokenizer-compat "${CHECKPOINT_DIR}/merged/"
+        fi
+        python3 - <<'PY'
+        import json, os
+        idx = json.load(open(os.path.join(os.environ["CHECKPOINT_DIR"], "merged", "model.safetensors.index.json")))
+        wm = idx["weight_map"]
+        ngram = [k for k in wm if "ngram_embedding" in k]
+        print(f"Merged checkpoint verified: {len(wm)} weight keys, ngram keys={ngram}")
+        assert ngram, "ERROR: ngram_embedding missing from merged checkpoint!"
+        PY
+        ls -lh "${CHECKPOINT_DIR}/merged" | head -n 25

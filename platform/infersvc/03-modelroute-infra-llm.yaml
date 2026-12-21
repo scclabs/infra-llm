@@ -9,6 +9,8 @@ metadata:
 spec:
   modelName: infra-llm/qwen4-35b-a3b
   visibility: Public
+  requestTimeoutSeconds: 900
+  backendRequestTimeoutSeconds: 900
   gatewayRef:
     namespace: gateway-system
     name: shared

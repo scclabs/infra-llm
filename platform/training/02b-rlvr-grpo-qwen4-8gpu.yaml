@@ -39,6 +39,8 @@ spec:
       value: "1"
     - name: PYTHONPATH
       value: "/checkpoints/pycompat"
+    - name: MODELSCOPE_CACHE
+      value: "/checkpoints/.cache/modelscope"
   debug:
     retainOnFailureSeconds: 1800
   faultTolerance:
