@@ -3,6 +3,15 @@
 > Open-source engineering lab for training an **Infrastructure & AI Infrastructure specialist LLM** on a **3-node × 8×RTX 5090 (24 GPUs, 2×25GbE RoCEv2)** cluster, fully orchestrated and dogfooded on the [`scclabs`](https://github.com/scclabs) cloud-native AI training & inference platform.
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Hugging Face Model](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Infra--LLM--Qwen4--35B--A3B-yellow)](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B)
+[![Hugging Face LoRA](https://img.shields.io/badge/%F0%9F%A4%97%20LoRA-r96%20(631%20MB)-orange)](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA)
+
+## Open-Source Weights (Apache-2.0)
+
+| Artifact | Hugging Face Repo | Size | Description |
+| --- | --- | :---: | --- |
+| **Full Merged BF16 Weights** | [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B) | `105.8 GiB` (33 shards) | Ready to serve directly with Day-0 `vLLM` (`TP=4`, `~215 tok/s` on 4× RTX 5090) |
+| **Standalone Combined LoRA** | [`scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA) | `631 MB` (`r=96, alpha=192`) | Exact BF16 combination of Stage A RFT + Stage B RLVR-DPO on top of `Qwen/Qwen4-35B-A3B` |
 
 ## Mission
 
@@ -89,7 +98,7 @@ Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelHub `v1`) and **Final `In
 - [x] **M2: Eval Harness & Baselines** — Built 40 held-out production InfraBench v1 tasks (32 executable); scored Gemini 4 Carbon (`97.2%`) vs. Base `Qwen/Qwen4-35B-A3B` (`67.3%`) live via `infersvc` + `agentgateway`.
 - [x] **M3: Grounded CoT Data Pipeline & SFT v1** — Synthesized & sandbox-verified Carbon CoT trajectories, optimized 8×5090 FSDP2 LoRA training **4.6×** (`11m 23s`, `eval_loss 0.9772`), merged `105 GiB` weights, and scored **74.8%** (`+7.5`, checklist `89.0%`).
 - [x] **M4: On-Policy Verifiable RLVR & Dual-Mode Post-Training** — Fixed `PLAT-014` (`scclabs/training#118` `v0.11.2`), diagnosed `<think></think>` dual-mode mismatch, published DataDock `v4` (`558` train / `42` val), trained Dual-Mode RFT (`eval_loss 0.9136`) + Anchored On-Policy RLVR-DPO (`TrainTask/rlvr-v2-dualmode-qwen4-8gpu`), and reached **88.6%** (`27/32` exec pass).
-- [x] **M5: Live Serving & Open Release** — Deployed `Infra-LLM v2` live on `bz1-dev1` via `InferenceService` (`checkpointSubPath: merged`) + `ModelRoute`, published full recipes, eval traces, and 10 upstream `scclabs` platform PRs.
+- [x] **M5: Live Serving & Open Release** — Deployed `Infra-LLM v2` + Base side-by-side on `bz1-dev1` via official Day-0 `vLLM Qwen4 TP=4` (`~215 tok/s`, Web Arena), published full merged BF16 weights ([`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B)) and standalone `r=96` LoRA ([`scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA)) under Apache-2.0 on Hugging Face, plus all recipes, eval traces, and 12 upstream `scclabs` platform PRs.
 
 ## Quick Commands
 
