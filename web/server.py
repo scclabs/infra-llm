@@ -3,9 +3,13 @@
 
 Pure Python 3.12 standard-library server featuring:
 - Decoupled server-side Resumable Job Store (generation survives mobile screen
-  locks, tab switches, Wi-Fi/5G handoffs, and intermediate HTTP/2 resets).
+  locks, tab switches, Wi-Fi/5G handoffs, and browser refreshes).
+- Strictly idempotent `from_seq` / `seq` chunk delivery (impossible to duplicate
+  or restart streamed text on reconnect).
 - RFC 9112 `Transfer-Encoding: chunked` SSE streaming with 10s keep-alive pings
   and incremental JSON polling fallback (`GET /api/jobs/<id>?after=<seq>`).
+- Compatible with both `vLLM` (including `reasoning_content` + `stream_options`)
+  and `ms-swift` OpenAI-compatible backends.
 - Deterministic post-generation code verification (fence closure, bash -n,
   YAML, Go, Python AST, JSON).
 """
@@ -19,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -39,8 +44,8 @@ except Exception:  # pragma: no cover
 PORT = int(os.environ.get("PORT", "8080"))
 STATIC_DIR = Path(os.environ.get("STATIC_DIR", str(Path(__file__).resolve().parent / "static")))
 UPSTREAM_TIMEOUT = int(os.environ.get("UPSTREAM_TIMEOUT", "600"))
-MAX_JOBS = 120
-JOB_TTL_SECONDS = 3600
+MAX_JOBS = 200
+JOB_TTL_SECONDS = 7200
 
 FAVICON_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -65,6 +70,7 @@ TARGETS: dict[str, dict[str, Any]] = {
         "model": os.environ.get("BASE_MODEL_ID", "qwen4-35b-a3b-base"),
         "api_key": os.environ.get("BASE_API_KEY", "local-arena"),
         "extra_header": os.environ.get("BASE_EXTRA_HEADER", ""),
+        "engine": os.environ.get("BASE_ENGINE", "auto"),
         "metrics": {
             "overall": 67.3,
             "checklist": 82.5,
@@ -89,6 +95,7 @@ TARGETS: dict[str, dict[str, Any]] = {
         "model": os.environ.get("FINAL_MODEL_ID", "infra-llm-qwen4-35b-a3b"),
         "api_key": os.environ.get("FINAL_API_KEY", "local-arena"),
         "extra_header": os.environ.get("FINAL_EXTRA_HEADER", ""),
+        "engine": os.environ.get("FINAL_ENGINE", "auto"),
         "metrics": {
             "overall": 88.6,
             "checklist": 91.0,
@@ -224,6 +231,7 @@ def _probe_target(target_key: str) -> dict[str, Any]:
         "ready": False,
         "latency_ms": None,
         "served_models": [],
+        "owned_by": None,
         "error": None,
     }
     conn = None
@@ -242,8 +250,11 @@ def _probe_target(target_key: str) -> dict[str, Any]:
         status["latency_ms"] = elapsed_ms
         if resp.status == 200:
             data = json.loads(body)
+            items = data.get("data", [])
             status["ready"] = True
-            status["served_models"] = [m.get("id", "") for m in data.get("data", [])]
+            status["served_models"] = [m.get("id", "") for m in items]
+            if items:
+                status["owned_by"] = items[0].get("owned_by")
         else:
             status["error"] = f"HTTP {resp.status}"
     except Exception as exc:
@@ -531,6 +542,11 @@ class StreamJob:
             self.cond.notify_all()
         if conn is not None:
             try:
+                if getattr(conn, "sock", None) is not None:
+                    try:
+                        conn.sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
                 conn.close()
             except Exception:
                 pass
@@ -586,7 +602,7 @@ class JobStore:
         temperature: float,
     ) -> None:
         cfg = TARGETS[job.target]
-        upstream_payload = {
+        upstream_payload: dict[str, Any] = {
             "model": cfg["model"],
             "messages": messages,
             "temperature": temperature,
@@ -594,7 +610,11 @@ class JobStore:
             "stream": True,
             "chat_template_kwargs": {"enable_thinking": enable_thinking},
         }
+        if cfg.get("engine") == "vllm":
+            upstream_payload["stream_options"] = {"include_usage": True}
+
         conn = None
+        in_reasoning_field = False
         try:
             conn, prefix = _make_connection(cfg["api_url"], timeout=UPSTREAM_TIMEOUT)
             with job.cond:
@@ -647,21 +667,39 @@ class JobStore:
 
                 choices = evt.get("choices") or []
                 delta = (choices[0].get("delta") or {}) if choices else {}
+                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                 content = delta.get("content")
                 finish_reason = choices[0].get("finish_reason") if choices else None
                 usage = evt.get("usage") or {}
                 comp_tok = usage.get("completion_tokens")
+
+                emit_text = ""
+                if isinstance(reasoning, str) and reasoning:
+                    if not in_reasoning_field:
+                        emit_text += "<think>"
+                        in_reasoning_field = True
+                    emit_text += reasoning
+                if isinstance(content, str) and content:
+                    if in_reasoning_field:
+                        emit_text += "</think>\n"
+                        in_reasoning_field = False
+                    emit_text += content
 
                 with job.cond:
                     if isinstance(comp_tok, int):
                         job.completion_tokens = comp_tok
                     if finish_reason:
                         job.finish_reason = str(finish_reason)
-                    if isinstance(content, str) and content:
+                    if emit_text:
                         if job.ttft_ms is None:
                             job.ttft_ms = round((time.monotonic() - job.started_mono) * 1000, 1)
-                        job.chunks.append(content)
+                        job.chunks.append(emit_text)
                         job.cond.notify_all()
+
+            if in_reasoning_field:
+                with job.cond:
+                    job.chunks.append("</think>\n")
+                    job.cond.notify_all()
 
             with job.cond:
                 full_text = "".join(job.chunks)
@@ -699,14 +737,26 @@ class ArenaHandler(BaseHTTPRequestHandler):
             return
         super().log_message(fmt, *args)
 
+    def _safe_write(self, data: bytes) -> bool:
+        try:
+            self.wfile.write(data)
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+            return False
+
     def _send_json(self, payload: Any, status: int = 200) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
 
     def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0"))
@@ -718,28 +768,26 @@ class ArenaHandler(BaseHTTPRequestHandler):
     def _start_chunked_sse(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Cache-Control", "no-store, no-cache, no-transform")
         self.send_header("Transfer-Encoding", "chunked")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
-    def _write_chunk(self, payload: bytes) -> None:
+    def _write_chunk(self, payload: bytes) -> bool:
         if not payload:
-            return
+            return True
         header = f"{len(payload):x}\r\n".encode("ascii")
-        self.wfile.write(header + payload + b"\r\n")
-        self.wfile.flush()
+        return self._safe_write(header + payload + b"\r\n")
 
     def _end_chunked(self) -> None:
-        self.wfile.write(b"0\r\n\r\n")
-        self.wfile.flush()
+        self._safe_write(b"0\r\n\r\n")
 
-    def _write_sse_data(self, obj_or_str: Any) -> None:
+    def _write_sse_data(self, obj_or_str: Any) -> bool:
         data_str = obj_or_str if isinstance(obj_or_str, str) else json.dumps(obj_or_str, ensure_ascii=False)
-        self._write_chunk(f"data: {data_str}\n\n".encode("utf-8"))
+        return self._write_chunk(f"data: {data_str}\n\n".encode("utf-8"))
 
-    def _write_sse_ping(self) -> None:
-        self._write_chunk(b": ping\n\n")
+    def _write_sse_ping(self) -> bool:
+        return self._write_chunk(b": ping\n\n")
 
     def do_HEAD(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -751,7 +799,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(index_file.stat().st_size))
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
             self.end_headers()
             return
         if parsed.path == "/healthz":
@@ -777,12 +825,15 @@ class ArenaHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/favicon.ico":
-            self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml")
-            self.send_header("Content-Length", str(len(FAVICON_SVG)))
-            self.send_header("Cache-Control", "public, max-age=86400")
-            self.end_headers()
-            self.wfile.write(FAVICON_SVG)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(FAVICON_SVG)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(FAVICON_SVG)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
             return
 
         if path == "/api/status":
@@ -827,11 +878,13 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Job not found"}, status=404)
                 return
             with job.cond:
-                delta_chunks = job.chunks[after:]
+                from_seq = min(after, len(job.chunks))
+                delta_chunks = job.chunks[from_seq:]
                 next_seq = len(job.chunks)
                 payload = {
                     "job_id": job.job_id,
                     "target": job.target,
+                    "from_seq": from_seq,
                     "delta": "".join(delta_chunks),
                     "next_seq": next_seq,
                     "ttft_ms": job.ttft_ms,
@@ -852,12 +905,15 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 self.send_error(404, "index.html not found")
                 return
             content = index_file.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(content)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(content)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                self.end_headers()
+                self.wfile.write(content)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
             return
 
         self.send_error(404, "Not Found")
@@ -881,6 +937,8 @@ class ArenaHandler(BaseHTTPRequestHandler):
 
         m_cancel = re.fullmatch(r"/api/jobs/([a-f0-9]+)/cancel", path)
         if m_cancel:
+            # Drain any small request body cleanly for HTTP/1.1 keep-alive safety
+            _ = self._read_json_body()
             job = JOBS.get(m_cancel.group(1))
             if job is None:
                 self._send_json({"error": "Job not found"}, status=404)
@@ -924,56 +982,60 @@ class ArenaHandler(BaseHTTPRequestHandler):
     def _stream_job_over_sse(self, job: StreamJob, start_seq: int) -> None:
         self._start_chunked_sse()
         seq = start_seq
-        try:
-            while True:
-                with job.cond:
-                    if seq >= len(job.chunks) and not job.done:
-                        job.cond.wait(timeout=10.0)
-                    new_chunks = job.chunks[seq:]
-                    seq = len(job.chunks)
-                    done = job.done
-                    ttft_ms = job.ttft_ms
-                    elapsed_s = job.elapsed_s()
-                    comp_tok = job.completion_tokens
-                    verify = job.verify
-                    err = job.error
-                    cancelled = job.cancelled
-                    finish_reason = job.finish_reason
+        # Flush an initial ping immediately so proxies/browsers commit headers right away
+        if not self._write_sse_ping():
+            return
+        while True:
+            with job.cond:
+                if seq >= len(job.chunks) and not job.done:
+                    job.cond.wait(timeout=10.0)
+                from_seq = min(seq, len(job.chunks))
+                new_chunks = job.chunks[from_seq:]
+                seq = len(job.chunks)
+                done = job.done
+                ttft_ms = job.ttft_ms
+                elapsed_s = job.elapsed_s()
+                comp_tok = job.completion_tokens
+                verify = job.verify
+                err = job.error
+                cancelled = job.cancelled
+                finish_reason = job.finish_reason
 
-                if new_chunks:
-                    self._write_sse_data(
-                        {
-                            "seq": seq,
-                            "delta": "".join(new_chunks),
-                            "ttft_ms": ttft_ms,
-                            "elapsed_s": elapsed_s,
-                            "completion_tokens": comp_tok,
-                        }
-                    )
-                elif not done:
-                    self._write_sse_ping()
+            if new_chunks:
+                ok = self._write_sse_data(
+                    {
+                        "from_seq": from_seq,
+                        "seq": seq,
+                        "delta": "".join(new_chunks),
+                        "ttft_ms": ttft_ms,
+                        "elapsed_s": elapsed_s,
+                        "completion_tokens": comp_tok,
+                    }
+                )
+                if not ok:
+                    return
+            elif not done:
+                if not self._write_sse_ping():
+                    return
 
-                if done:
-                    self._write_sse_data(
-                        {
-                            "done": True,
-                            "seq": seq,
-                            "ttft_ms": ttft_ms,
-                            "elapsed_s": elapsed_s,
-                            "completion_tokens": comp_tok,
-                            "finish_reason": finish_reason,
-                            "cancelled": cancelled,
-                            "verify": verify,
-                            "error": err,
-                        }
-                    )
+            if done:
+                if self._write_sse_data(
+                    {
+                        "done": True,
+                        "from_seq": seq,
+                        "seq": seq,
+                        "ttft_ms": ttft_ms,
+                        "elapsed_s": elapsed_s,
+                        "completion_tokens": comp_tok,
+                        "finish_reason": finish_reason,
+                        "cancelled": cancelled,
+                        "verify": verify,
+                        "error": err,
+                    }
+                ):
                     self._write_sse_data("[DONE]")
                     self._end_chunked()
-                    return
-        except (BrokenPipeError, ConnectionResetError):
-            # Client disconnected (e.g. mobile lock/network switch); job keeps running!
-            self.close_connection = True
-            return
+                return
 
     def _handle_job_stream(self, job_id: str, after: int) -> None:
         job = JOBS.get(job_id)
@@ -983,47 +1045,45 @@ class ArenaHandler(BaseHTTPRequestHandler):
         self._stream_job_over_sse(job, after)
 
     def _handle_direct_chat_stream(self) -> None:
-        """Backward-compatible single-shot SSE endpoint using chunked transfer."""
         parsed = self._parse_chat_request()
         if parsed is None:
             return
         job = JOBS.create(*parsed)
         self._start_chunked_sse()
         seq = 0
-        try:
-            while True:
-                with job.cond:
-                    if seq >= len(job.chunks) and not job.done:
-                        job.cond.wait(timeout=10.0)
-                    new_chunks = job.chunks[seq:]
-                    seq = len(job.chunks)
-                    done = job.done
-                    comp_tok = job.completion_tokens
-                    verify = job.verify
-                    err = job.error
+        while True:
+            with job.cond:
+                if seq >= len(job.chunks) and not job.done:
+                    job.cond.wait(timeout=10.0)
+                new_chunks = job.chunks[seq:]
+                seq = len(job.chunks)
+                done = job.done
+                comp_tok = job.completion_tokens
+                verify = job.verify
+                err = job.error
 
-                if new_chunks:
-                    self._write_sse_data(
-                        {
-                            "choices": [{"index": 0, "delta": {"content": "".join(new_chunks)}}],
-                            "usage": {"completion_tokens": comp_tok},
-                        }
-                    )
-                elif not done:
-                    self._write_sse_ping()
-
-                if done:
-                    if err:
-                        self._write_sse_data({"error": err})
-                    if verify:
-                        self._write_sse_data({"arena_verify": verify})
-                    self._write_sse_data("[DONE]")
-                    self._end_chunked()
+            if new_chunks:
+                if not self._write_sse_data(
+                    {
+                        "choices": [{"index": 0, "delta": {"content": "".join(new_chunks)}}],
+                        "usage": {"completion_tokens": comp_tok},
+                    }
+                ):
+                    job.cancel()
                     return
-        except (BrokenPipeError, ConnectionResetError):
-            job.cancel()
-            self.close_connection = True
-            return
+            elif not done:
+                if not self._write_sse_ping():
+                    job.cancel()
+                    return
+
+            if done:
+                if err:
+                    self._write_sse_data({"error": err})
+                if verify:
+                    self._write_sse_data({"arena_verify": verify})
+                self._write_sse_data("[DONE]")
+                self._end_chunked()
+                return
 
 
 def main() -> None:

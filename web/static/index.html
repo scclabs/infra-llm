@@ -25,13 +25,10 @@
     --think: #a78bfa;
     --think-soft: rgba(167, 139, 250, 0.12);
     --warn: #f59e0b;
-    --warn-soft: rgba(245, 158, 11, 0.13);
     --err: #f87171;
     --err-soft: rgba(248, 113, 113, 0.12);
     --blue: #38bdf8;
-    --blue-soft: rgba(56, 189, 248, 0.12);
-    --glass: rgba(9, 12, 16, 0.84);
-    --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    --shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
   }
   :root[data-theme="light"] {
     --bg: #f8fafc;
@@ -52,13 +49,10 @@
     --think: #7c3aed;
     --think-soft: rgba(124, 58, 237, 0.1);
     --warn: #d97706;
-    --warn-soft: rgba(217, 119, 6, 0.11);
     --err: #dc2626;
     --err-soft: rgba(220, 38, 38, 0.1);
     --blue: #0284c7;
-    --blue-soft: rgba(2, 132, 199, 0.1);
-    --glass: rgba(248, 250, 252, 0.88);
-    --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+    --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -70,7 +64,6 @@
     font-size: 14.5px;
     line-height: 1.6;
     -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
   }
   .mono { font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace; }
 
@@ -80,16 +73,14 @@
     flex-direction: column;
   }
 
-  /* Minimal 52px Top Bar */
+  /* Minimal 52px Top Bar (no backdrop-filter on mobile to avoid iOS WebKit GPU memory spikes) */
   header {
     position: sticky;
     top: 0;
     z-index: 40;
     height: 52px;
-    padding: 0 18px;
-    background: var(--glass);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    padding: 0 16px;
+    background: var(--bg);
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
@@ -99,7 +90,7 @@
   .brand {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
     min-width: 0;
   }
   .logo {
@@ -124,7 +115,7 @@
   .status-group {
     display: inline-flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
     padding: 4px 10px;
     border-radius: 999px;
     background: var(--surface);
@@ -143,7 +134,7 @@
     background: var(--warn);
     flex-shrink: 0;
   }
-  .dot.ready { background: var(--accent); box-shadow: 0 0 6px rgba(16, 185, 129, 0.6); }
+  .dot.ready { background: var(--accent); }
   .dot.err { background: var(--err); }
 
   .nav-actions {
@@ -166,17 +157,135 @@
     align-items: center;
     gap: 5px;
     transition: background 0.15s, color 0.15s, border-color 0.15s;
+    position: relative;
   }
   .icon-btn:hover { background: var(--surface-hover); color: var(--fg); border-color: var(--border-strong); }
   .icon-btn.square { width: 32px; padding: 0; justify-content: center; }
+  .count-pill {
+    font-size: 10.5px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
 
-  /* Benchmark Modal / Popover */
+  /* History Slide-Over Drawer */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(0, 0, 0, 0.5);
+    display: none;
+  }
+  .drawer-backdrop.open { display: block; }
+  .drawer {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 56;
+    width: min(320px, 86vw);
+    background: var(--surface);
+    border-right: 1px solid var(--border-strong);
+    transform: translateX(-104%);
+    transition: transform 0.2s ease;
+    display: flex;
+    flex-direction: column;
+    box-shadow: var(--shadow);
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head {
+    height: 52px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .drawer-title { font-size: 14px; font-weight: 650; }
+  .drawer-list {
+    flex: 1;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .drawer-empty {
+    padding: 28px 14px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--fg-subtle);
+  }
+  .session-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 11px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .session-item:hover { background: var(--surface-hover); }
+  .session-item.active {
+    background: var(--surface-2);
+    border-color: var(--accent-border);
+  }
+  .session-info {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .session-name {
+    font-size: 13px;
+    font-weight: 550;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .session-meta {
+    font-size: 11px;
+    color: var(--fg-subtle);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .session-del {
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fg-subtle);
+    cursor: pointer;
+    font-size: 13px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+  }
+  .session-del:hover { background: var(--err-soft); color: var(--err); }
+  .drawer-foot {
+    padding: 10px 12px max(12px, env(safe-area-inset-bottom, 12px));
+    border-top: 1px solid var(--border);
+    display: flex;
+    gap: 8px;
+  }
+  .drawer-foot .icon-btn { flex: 1; justify-content: center; height: 34px; }
+
+  /* Benchmark Modal */
   .modal-backdrop {
     position: fixed;
     inset: 0;
     z-index: 60;
     background: rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(4px);
     display: none;
     align-items: center;
     justify-content: center;
@@ -243,16 +352,16 @@
     gap: 24px;
   }
 
-  /* Calm Empty State */
+  /* Empty State */
   .welcome {
     max-width: 760px;
     width: 100%;
-    margin: 28px auto 0;
+    margin: 24px auto 0;
     display: flex;
     flex-direction: column;
     align-items: center;
     text-align: center;
-    gap: 22px;
+    gap: 20px;
   }
   .welcome-badge {
     display: inline-flex;
@@ -294,19 +403,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    transition: border-color 0.15s, background 0.15s, transform 0.12s;
+    transition: border-color 0.15s, background 0.15s;
   }
-  .preset-card:hover {
-    background: var(--surface-hover);
-    border-color: var(--border-strong);
-    transform: translateY(-1px);
-  }
-  .preset-left {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-  }
+  .preset-card:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .preset-left { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .preset-domain {
     display: inline-flex;
     align-items: center;
@@ -320,33 +420,13 @@
   .d-linux { background: var(--warn); }
   .d-k8s { background: var(--think); }
   .d-dev { background: var(--accent); }
-  .preset-title {
-    font-size: 13.5px;
-    font-weight: 550;
-    color: var(--fg);
-    line-height: 1.4;
-  }
-  .preset-arrow {
-    color: var(--fg-subtle);
-    font-size: 14px;
-    flex-shrink: 0;
-  }
+  .preset-title { font-size: 13.5px; font-weight: 550; color: var(--fg); line-height: 1.4; }
+  .preset-arrow { color: var(--fg-subtle); font-size: 14px; flex-shrink: 0; }
 
   /* Conversation Turns */
-  .turns {
-    display: flex;
-    flex-direction: column;
-    gap: 28px;
-  }
-  .turn {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .user-row {
-    display: flex;
-    justify-content: flex-end;
-  }
+  .turns { display: flex; flex-direction: column; gap: 28px; }
+  .turn { display: flex; flex-direction: column; gap: 12px; }
+  .user-row { display: flex; justify-content: flex-end; }
   .user-bubble {
     max-width: min(820px, 100%);
     background: var(--surface-2);
@@ -357,26 +437,11 @@
     flex-direction: column;
     gap: 6px;
   }
-  .user-text {
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: 14.5px;
-    color: var(--fg);
-  }
-  .user-meta {
-    font-size: 11px;
-    color: var(--fg-subtle);
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
+  .user-text { white-space: pre-wrap; word-break: break-word; font-size: 14.5px; color: var(--fg); }
+  .user-meta { font-size: 11px; color: var(--fg-subtle); display: flex; justify-content: flex-end; gap: 8px; }
 
-  /* Mobile Segmented Switcher (hidden on desktop) */
-  .mobile-tabs {
-    display: none;
-    align-items: center;
-    gap: 8px;
-  }
+  /* Mobile Segmented Switcher */
+  .mobile-tabs { display: none; align-items: center; gap: 8px; }
   .seg-control {
     flex: 1;
     display: grid;
@@ -401,20 +466,10 @@
     justify-content: center;
     gap: 6px;
     white-space: nowrap;
-    transition: background 0.15s, color 0.15s;
   }
-  .seg-btn.active {
-    background: var(--surface);
-    color: var(--fg);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-  }
+  .seg-btn.active { background: var(--surface); color: var(--fg); }
   .seg-btn.active[data-key="final"] { color: var(--accent); }
-  .seg-mini {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--fg-subtle);
-    font-variant-numeric: tabular-nums;
-  }
+  .seg-mini { font-size: 11px; font-weight: 500; color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
   .stack-toggle {
     height: 36px;
     padding: 0 10px;
@@ -456,34 +511,12 @@
     justify-content: space-between;
     gap: 8px;
   }
-  .card-id {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .model-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
+  .card-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .model-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
   .model-dot.base { background: var(--base); }
   .model-dot.final { background: var(--accent); }
-  .card-title {
-    font-size: 13.5px;
-    font-weight: 650;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .score-tag {
-    font-size: 11px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    font-weight: 600;
-    white-space: nowrap;
-  }
+  .card-title { font-size: 13.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .score-tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
   .score-tag.base { background: var(--base-soft); color: var(--base); }
   .score-tag.final { background: var(--accent-soft); color: var(--accent); }
 
@@ -510,7 +543,7 @@
   .card-body {
     padding: 16px 18px;
     flex: 1;
-    min-height: 96px;
+    min-height: 92px;
     overflow-wrap: anywhere;
   }
 
@@ -546,15 +579,10 @@
     overflow-y: auto;
   }
 
-  /* Refined Markdown */
+  /* Markdown */
   .md > :first-child { margin-top: 0; }
   .md > :last-child { margin-bottom: 0; }
-  .md h1, .md h2, .md h3, .md h4 {
-    margin: 16px 0 7px;
-    font-weight: 650;
-    line-height: 1.35;
-    letter-spacing: -0.01em;
-  }
+  .md h1, .md h2, .md h3, .md h4 { margin: 16px 0 7px; font-weight: 650; line-height: 1.35; letter-spacing: -0.01em; }
   .md h1 { font-size: 17px; }
   .md h2 { font-size: 15.5px; }
   .md h3 { font-size: 14.5px; }
@@ -562,12 +590,7 @@
   .md p { margin: 0 0 10px; }
   .md ul, .md ol { margin: 0 0 10px 18px; }
   .md li { margin-bottom: 4px; }
-  .md blockquote {
-    border-left: 2.5px solid var(--border-strong);
-    padding: 4px 12px;
-    margin: 10px 0;
-    color: var(--fg-muted);
-  }
+  .md blockquote { border-left: 2.5px solid var(--border-strong); padding: 4px 12px; margin: 10px 0; color: var(--fg-muted); }
   .md code.inline {
     font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     font-size: 0.88em;
@@ -576,13 +599,7 @@
     background: var(--surface-2);
     border: 1px solid var(--border);
   }
-  .md .code-wrap {
-    margin: 12px 0;
-    border-radius: 10px;
-    overflow: hidden;
-    border: 1px solid var(--border);
-    background: var(--code-bg);
-  }
+  .md .code-wrap { margin: 12px 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--code-bg); }
   .md .code-head {
     display: flex;
     align-items: center;
@@ -612,31 +629,14 @@
     line-height: 1.55;
     color: #e2e8f0;
   }
-  .md .tbl-wrap {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    margin: 12px 0;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-  }
-  .md table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12.5px;
-  }
-  .md th, .md td {
-    border-bottom: 1px solid var(--border);
-    padding: 7px 10px;
-    text-align: left;
-  }
+  .md .tbl-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 12px 0; border: 1px solid var(--border); border-radius: 8px; }
+  .md table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .md th, .md td { border-bottom: 1px solid var(--border); padding: 7px 10px; text-align: left; }
   .md tr:last-child td { border-bottom: none; }
   .md th { background: var(--surface-2); font-weight: 600; }
   .md hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 
-  .placeholder-msg {
-    color: var(--fg-subtle);
-    font-size: 13px;
-  }
+  .placeholder-msg { color: var(--fg-subtle); font-size: 13px; }
   .error-box {
     margin-top: 10px;
     background: var(--err-soft);
@@ -647,7 +647,6 @@
     font-size: 12.5px;
   }
 
-  /* Quiet Telemetry Footer */
   .card-foot {
     padding: 8px 14px;
     border-top: 1px solid var(--border);
@@ -660,12 +659,7 @@
     color: var(--fg-subtle);
     font-variant-numeric: tabular-nums;
   }
-  .stats-row, .verify-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
+  .stats-row, .verify-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .v-badge {
     font-size: 11px;
     font-weight: 600;
@@ -678,7 +672,6 @@
   .v-badge.pass { background: var(--accent-soft); color: var(--accent); }
   .v-badge.fail { background: var(--err-soft); color: var(--err); }
 
-  /* Subtle Turn Summary */
   .delta-bar {
     padding: 8px 14px;
     border-radius: 10px;
@@ -695,23 +688,18 @@
   }
   .delta-bar strong { color: var(--fg); font-weight: 600; }
 
-  /* Sticky Floating Composer */
+  /* Sticky Composer */
   .composer-shell {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
     z-index: 45;
-    padding: 12px 16px max(14px, env(safe-area-inset-bottom, 14px));
-    background: linear-gradient(to top, var(--bg) 72%, transparent);
-    pointer-events: none;
+    padding: 10px 16px max(12px, env(safe-area-inset-bottom, 12px));
+    background: var(--bg);
+    border-top: 1px solid var(--border);
   }
-  .composer-wrap {
-    max-width: 920px;
-    margin: 0 auto;
-    position: relative;
-    pointer-events: auto;
-  }
+  .composer-wrap { max-width: 920px; margin: 0 auto; position: relative; }
   .settings-popover {
     position: absolute;
     bottom: calc(100% + 8px);
@@ -727,14 +715,7 @@
     gap: 10px;
   }
   .settings-popover.open { display: flex; }
-  .set-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: 12.5px;
-    color: var(--fg-muted);
-  }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--fg-muted); }
   .set-row select {
     background: var(--surface-2);
     border: 1px solid var(--border);
@@ -747,19 +728,14 @@
   .composer {
     background: var(--surface);
     border: 1px solid var(--border-strong);
-    border-radius: 16px;
-    padding: 10px 12px 8px;
-    box-shadow: var(--shadow);
+    border-radius: 14px;
+    padding: 9px 11px 7px;
     display: flex;
     flex-direction: column;
     gap: 6px;
   }
   .composer:focus-within { border-color: var(--accent-border); }
-  .input-row {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-  }
+  .input-row { display: flex; align-items: flex-end; gap: 8px; }
   .composer textarea {
     flex: 1;
     border: none;
@@ -787,25 +763,11 @@
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    transition: opacity 0.15s, transform 0.1s;
   }
-  .send-btn:hover { opacity: 0.9; }
-  .send-btn:active { transform: scale(0.95); }
   .send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
   .send-btn.stop { background: var(--err); font-size: 12px; }
-
-  .composer-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .chip-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
+  .composer-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .chip-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .mini-chip {
     height: 26px;
     padding: 0 9px;
@@ -819,28 +781,18 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    transition: all 0.15s;
   }
   .mini-chip:hover { color: var(--fg); border-color: var(--border-strong); }
-  .mini-chip.active {
-    background: var(--think-soft);
-    border-color: rgba(167, 139, 250, 0.38);
-    color: var(--think);
-  }
-  .param-summary {
-    font-size: 11px;
-    color: var(--fg-subtle);
-    white-space: nowrap;
-  }
+  .mini-chip.active { background: var(--think-soft); border-color: rgba(167, 139, 250, 0.38); color: var(--think); }
+  .param-summary { font-size: 11px; color: var(--fg-subtle); white-space: nowrap; }
 
-  /* Responsive Mobile Optimization (< 860px) */
   @media (max-width: 859px) {
     header { padding: 0 12px; height: 50px; }
     .brand-name { font-size: 14px; }
     .status-group { padding: 3px 8px; gap: 7px; font-size: 11px; }
     .hide-sm { display: none; }
     main { padding: 14px 12px calc(145px + env(safe-area-inset-bottom, 0px)); gap: 18px; }
-    .welcome { margin-top: 10px; gap: 16px; }
+    .welcome { margin-top: 8px; gap: 15px; }
     .preset-grid { grid-template-columns: 1fr; gap: 8px; }
     .preset-card { padding: 11px 13px; }
     .mobile-tabs { display: flex; }
@@ -852,8 +804,8 @@
     .card-foot { padding: 8px 12px; font-size: 11px; }
     .md pre { font-size: 12px; padding: 10px 11px; }
     .composer-shell { padding: 8px 10px max(10px, env(safe-area-inset-bottom, 10px)); }
-    .composer { border-radius: 14px; padding: 8px 10px 7px; }
-    .composer textarea { font-size: 16px; } /* Prevent iOS Safari zoom on focus */
+    .composer { border-radius: 12px; padding: 8px 10px 7px; }
+    .composer textarea { font-size: 16px; }
     .send-btn { width: 36px; height: 36px; }
     .bench-kpis { grid-template-columns: 1fr; }
   }
@@ -863,6 +815,9 @@
 <div class="app">
   <header>
     <div class="brand">
+      <button type="button" class="icon-btn" id="btn-history" title="查看历史对话">
+        ☰ <span class="hide-sm">历史</span><span class="count-pill" id="history-count" style="display:none;">0</span>
+      </button>
       <div class="logo">IL</div>
       <span class="brand-name">Infra-LLM</span>
       <button type="button" class="status-group" id="btn-status-modal" title="查看模型健康与 InfraBench v1 基准">
@@ -872,10 +827,23 @@
       </button>
     </div>
     <div class="nav-actions">
-      <button type="button" class="icon-btn" id="btn-clear" title="开启新对比">＋ <span class="hide-sm">新对话</span></button>
+      <button type="button" class="icon-btn" id="btn-new" title="新建对话（已自动保存当前对话到历史记录）">＋ <span class="hide-sm">新对话</span></button>
       <button type="button" class="icon-btn square" id="btn-theme" title="切换深浅色">◐</button>
     </div>
   </header>
+
+  <!-- Persistent Conversation History Drawer -->
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+  <aside class="drawer" id="history-drawer" aria-label="历史对话">
+    <div class="drawer-head">
+      <span class="drawer-title">历史对比记录</span>
+      <button type="button" class="icon-btn square" id="btn-close-drawer">✕</button>
+    </div>
+    <div class="drawer-list" id="drawer-list"></div>
+    <div class="drawer-foot">
+      <button type="button" class="icon-btn" id="btn-drawer-new">＋ 新建对比</button>
+    </div>
+  </aside>
 
   <!-- Benchmark & Live Status Modal -->
   <div class="modal-backdrop" id="bench-modal">
@@ -921,7 +889,7 @@
     <section class="welcome" id="welcome">
       <div class="welcome-badge">Qwen4-35B-A3B · 8×RTX 5090 · 双模型实时同屏对比</div>
       <h1>Base vs Infra-LLM v2</h1>
-      <p>面向 Linux、存储、eBPF/RoCEv2、Kubernetes 与 Go 基础设施工程的专用模型。支持断点续传流式输出、双模思考与自动代码语法校验。</p>
+      <p>面向 Linux、存储、eBPF/RoCEv2、Kubernetes 与 Go 基础设施工程的专用模型。支持对话历史自动持久化、断点续传流式输出与自动代码语法校验。</p>
       <div class="preset-grid" id="preset-grid"></div>
     </section>
 
@@ -980,22 +948,42 @@
 
 <script>
 (() => {
+  const STORAGE_KEY = "infra_llm_arena_sessions_v1";
+  const MAX_SAVED_SESSIONS = 40;
+
+  const DEFAULT_PRESETS = [
+    { id: "roce-pfc", domain: "AI Infra", tag: "ai", title: "RoCEv2 DCQCN 失效与 PFC 死锁排查脚本", prompt: "64 节点 8×H800 RoCEv2 训练集群中，AllReduce 带宽骤降且交换机频繁触发 PFC Deadlock Watchdog。宿主机监控显示 `np_cnp_sent = 0`、`rp_cnp_handled = 0`，而训练容器配置了 `NCCL_IB_TC=104`、`NCCL_IB_SL=3`。请分析完整故障链路根因，并编写一个可通过 `bash -n` 语法校验的 ` ```bash ` 宿主机巡检与修复脚本，检查并配置 `mlx5` 网卡的 `trust dscp`、ECN 与 PFC 队列映射。" },
+    { id: "gpu-xid", domain: "AI Infra", tag: "ai", title: "GPU Xid 63/64/79 掉卡分析与 K8s 自动隔离", prompt: "某 GPU 计算节点 `gpu-node-017` 在训练时异常退出，`dmesg -T` 出现：\n`NVRM: Xid (PCI:0000:c1:00): 63, Row Remapper: New row remapping pending (DBE)`\n`NVRM: Xid (PCI:0000:c1:00): 64, Row Remapper: Failure to remap row`\n`NVRM: Xid (PCI:0000:c1:00): 79, GPU has fallen off the bus.`\n`pcieport 0000:c0:01.0: AER: Uncorrected (Fatal) error received: 0000:c1:00.0`\n\n请解释 Xid 63/64/79 的硬件含义与不可通过重启恢复的原因，并编写一个可通过 `bash -n` 校验的 ` ```bash ` 巡检与 K8s 隔离脚本（使用 `$NODE_NAME`、`$BDF` 变量），检查 PCIe 在线状态、采集 Row Remapper/ECC 与 AER 日志并执行 `cordon` + `taint`。" },
+    { id: "thp-softlockup", domain: "Linux/eBPF", tag: "linux", title: "THP Order-9 内存碎片与 Soft Lockup 调优", prompt: "一台 512 GiB 内存的数据库宿主机仍有 95 GiB 可用内存，但高峰期频繁触发 `watchdog: BUG: soft lockup` 且 `compact_stall` 飙升，`/sys/kernel/mm/transparent_hugepage/defrag` 当前为 `always`。请解释外部内存碎片导致 Order-9 (2MiB) 分配阻塞的内核机制，并给出一个可通过 `bash -n` 校验的 ` ```bash ` 诊断与在线安全调优脚本（采集 `/proc/buddyinfo`、`/proc/vmstat`，调整 THP defrag 与 `vm.min_free_kbytes`/`vm.compaction_proactiveness`）。" },
+    { id: "k8s-multiattach", domain: "K8s Ops", tag: "k8s", title: "Pod Terminating 卡死 + PVC Multi-Attach 恢复", prompt: "Kubernetes 集群中某有状态应用因节点失联发生重建，旧 Pod 一直卡在 `Terminating` 状态，新 Pod 调度到健康节点后持续报错 `Multi-Attach error for volume \"pvc-xxx\" Volume is already exclusively attached to one node and can't be attached to another`。请给出根因链路、3 条关键排查命令，以及避免脑裂数据损坏的安全恢复步骤（明确说明为何不能盲目 `--force --grace-period=0`）。" },
+    { id: "k8s-webhook", domain: "K8s Ops", tag: "k8s", title: "Admission Webhook failurePolicy 死锁修复", prompt: "安全团队上线了一个 `ValidatingWebhookConfiguration`，设置 `failurePolicy: Fail` 且 `timeoutSeconds: 30`，未排除系统命名空间。当 webhook Pod 全部重启后，整个集群无法新建任何 Pod（包括 webhook 自身），且 kube-apiserver APF 队列被打满。请解释循环死锁与 APF 耗尽根因，并给出可直接通过 YAML 校验的修复版 ` ```yaml `（包含 `ValidatingWebhookConfiguration` 排除 `kube-system`/`security-system`、合理 `timeoutSeconds`、以及 `policy/v1` `PodDisruptionBudget`）。" },
+    { id: "go-concurrency", domain: "Infra Dev", tag: "dev", title: "Go 并发 HTTP 探测器竞态与泄漏重构", prompt: "以下 Go 健康检查函数在生产环境出现 goroutine 泄漏、slice data race 以及大量 TIME_WAIT 连接耗尽：\n```go\nfunc ProbeAll(urls []string) []error {\n    var errs []error\n    ch := make(chan error)\n    for _, u := range urls {\n        go func() {\n            resp, err := http.Get(u)\n            if err != nil { ch <- err; return }\n            errs = append(errs, nil)\n            ch <- nil\n            _ = resp\n        }()\n    }\n    return errs\n}\n```\n请逐项指出所有并发与连接管理缺陷，并给出一个完整可编译的 ` ```go ` 重构实现（带 `context.Context` 传播、有界并发、无竞态结果收集、以及完整的 `resp.Body` drain + close 以复用 TCP keep-alive）。" },
+  ];
+
+  // Lightweight JS code store so we never embed megabytes of URI-encoded code in DOM attributes
+  const codeStore = new Map();
+  let codeIdSeq = 0;
+
   const state = {
     enableThinking: false,
-    running: false,
-    activeJobs: [], // { jobId, abortController, resumeNow }
     systemPrompt:
       "You are a Principal Infrastructure & AI Infrastructure Engineer specializing in Linux kernel, storage, networking/eBPF/RoCEv2, Kubernetes, GPU clusters, and Go operators. Provide rigorous, concrete, production-ready diagnosis and code.",
-    history: { base: [], final: [] },
-    presets: [],
+    sessions: [], // [{ id, title, updatedAt, turns: [{ id, prompt, opts, targets, responses: { base?, final? } }] }]
+    currentSessionId: null,
+    activeControllers: new Map(), // `${sessionId}:${turnId}:${key}` -> { jobId, abort, reader, userStopped }
+    presets: DEFAULT_PRESETS,
     models: {},
-    turnCounter: 0,
+    saveTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
 
+  function uid() {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
   function escapeHtml(str) {
-    return str
+    return String(str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
@@ -1011,8 +999,14 @@
     return s;
   }
 
-  function renderMarkdown(raw) {
+  function renderMarkdown(raw, scopeKey) {
     if (!raw) return "";
+    // Clear previous code entries for this card scope to keep memory bounded
+    if (scopeKey) {
+      for (const [k, v] of codeStore) {
+        if (v.scope === scopeKey) codeStore.delete(k);
+      }
+    }
     const lines = raw.replace(/\r\n/g, "\n").split("\n");
     let html = "";
     let i = 0;
@@ -1031,8 +1025,9 @@
         }
         if (i < lines.length) i++;
         const codeText = codeLines.join("\n");
-        const encoded = encodeURIComponent(codeText);
-        html += `<div class="code-wrap"><div class="code-head"><span class="mono">${escapeHtml(lang)}</span><button type="button" class="copy-btn" data-code="${encoded}">复制</button></div><pre><code>${escapeHtml(codeText)}</code></pre></div>`;
+        const cid = ++codeIdSeq;
+        codeStore.set(cid, { scope: scopeKey || "", text: codeText });
+        html += `<div class="code-wrap"><div class="code-head"><span class="mono">${escapeHtml(lang)}</span><button type="button" class="copy-btn" data-cid="${cid}">复制</button></div><pre><code>${escapeHtml(codeText)}</code></pre></div>`;
         continue;
       }
 
@@ -1131,6 +1126,178 @@
     return { think: "", answer: raw, inThink: false };
   }
 
+  function loadSessions() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.sessions)) {
+          state.sessions = parsed.sessions;
+          state.currentSessionId = parsed.currentSessionId || (state.sessions[0] && state.sessions[0].id) || null;
+        }
+      }
+    } catch (_) {
+      state.sessions = [];
+      state.currentSessionId = null;
+    }
+  }
+
+  function saveSessions(immediate = false) {
+    const persist = () => {
+      state.saveTimer = null;
+      try {
+        const trimmed = state.sessions
+          .filter((s) => s.turns && s.turns.length > 0)
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+          .slice(0, MAX_SAVED_SESSIONS);
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({ currentSessionId: state.currentSessionId, sessions: trimmed })
+        );
+      } catch (_) {
+        // localStorage quota exceeded; drop oldest session and retry once
+        try {
+          if (state.sessions.length > 1) {
+            state.sessions.pop();
+            localStorage.setItem(
+              STORAGE_KEY,
+              JSON.stringify({ currentSessionId: state.currentSessionId, sessions: state.sessions })
+            );
+          }
+        } catch (_) {}
+      }
+    };
+    if (immediate) {
+      if (state.saveTimer) clearTimeout(state.saveTimer);
+      persist();
+      return;
+    }
+    if (state.saveTimer) return;
+    state.saveTimer = setTimeout(persist, 600);
+  }
+
+  function getCurrentSession() {
+    return state.sessions.find((s) => s.id === state.currentSessionId) || null;
+  }
+
+  function isSessionRunning(sessionId) {
+    for (const k of state.activeControllers.keys()) {
+      if (k.startsWith(sessionId + ":")) return true;
+    }
+    return false;
+  }
+
+  function isCurrentRunning() {
+    return state.currentSessionId ? isSessionRunning(state.currentSessionId) : false;
+  }
+
+  function syncActionButton() {
+    const btn = $("btn-action");
+    if (isCurrentRunning()) {
+      btn.className = "send-btn stop";
+      btn.textContent = "■";
+      btn.title = "停止当前生成";
+    } else {
+      btn.className = "send-btn";
+      btn.textContent = "↑";
+      btn.title = "发送对比";
+    }
+  }
+
+  function formatTime(ts) {
+    if (!ts) return "";
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function renderHistoryDrawer() {
+    const saved = state.sessions
+      .filter((s) => s.turns && s.turns.length > 0)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    const pill = $("history-count");
+    if (saved.length > 0) {
+      pill.style.display = "";
+      pill.textContent = String(saved.length);
+    } else {
+      pill.style.display = "none";
+    }
+
+    const list = $("drawer-list");
+    if (saved.length === 0) {
+      list.innerHTML = '<div class="drawer-empty">暂无历史对话<br />发送任意问题后将自动保存</div>';
+      return;
+    }
+    list.innerHTML = "";
+    saved.forEach((s) => {
+      const item = document.createElement("div");
+      item.className = `session-item${s.id === state.currentSessionId ? " active" : ""}`;
+      const running = isSessionRunning(s.id);
+      item.innerHTML = `
+        <div class="session-info">
+          <div class="session-name">${escapeHtml(s.title || "未命名对话")}</div>
+          <div class="session-meta">
+            <span>${s.turns.length} 轮</span>
+            <span>· ${formatTime(s.updatedAt)}</span>
+            ${running ? '<span style="color:var(--accent);">● 生成中</span>' : ""}
+          </div>
+        </div>
+        <button type="button" class="session-del" title="删除该对话">✕</button>
+      `;
+      item.addEventListener("click", (e) => {
+        if (e.target.closest(".session-del")) {
+          e.stopPropagation();
+          deleteSession(s.id);
+          return;
+        }
+        switchToSession(s.id);
+        closeDrawer();
+      });
+      list.appendChild(item);
+    });
+  }
+
+  function openDrawer() {
+    renderHistoryDrawer();
+    $("drawer-backdrop").classList.add("open");
+    $("history-drawer").classList.add("open");
+  }
+  function closeDrawer() {
+    $("drawer-backdrop").classList.remove("open");
+    $("history-drawer").classList.remove("open");
+  }
+
+  function startNewSession() {
+    // Keep existing sessions intact (and let any background jobs finish cleanly!)
+    state.currentSessionId = null;
+    saveSessions(true);
+    renderCurrentSession();
+    renderHistoryDrawer();
+    syncActionButton();
+    $("prompt-input").focus();
+  }
+
+  function deleteSession(sessionId) {
+    stopSessionJobs(sessionId, true);
+    state.sessions = state.sessions.filter((s) => s.id !== sessionId);
+    if (state.currentSessionId === sessionId) {
+      state.currentSessionId = state.sessions[0] ? state.sessions[0].id : null;
+      renderCurrentSession();
+    }
+    saveSessions(true);
+    renderHistoryDrawer();
+    syncActionButton();
+  }
+
+  function switchToSession(sessionId) {
+    state.currentSessionId = sessionId;
+    saveSessions(true);
+    renderCurrentSession();
+    renderHistoryDrawer();
+    syncActionButton();
+  }
+
   function renderPresets(presets) {
     const grid = $("preset-grid");
     grid.innerHTML = "";
@@ -1146,7 +1313,7 @@
         <span class="preset-arrow">↗</span>
       `;
       btn.addEventListener("click", () => {
-        if (state.running) return;
+        if (isCurrentRunning()) return;
         $("prompt-input").value = p.prompt;
         sendPrompt();
       });
@@ -1154,446 +1321,38 @@
     });
   }
 
-  async function refreshStatus() {
-    if (state.running || document.hidden) return;
-    try {
-      const res = await fetch("/api/status");
-      if (!res.ok) return;
-      const data = await res.json();
-      state.models = data.models || {};
-      if (data.default_system_prompt) state.systemPrompt = data.default_system_prompt;
-      if (data.presets && state.presets.length === 0) {
-        state.presets = data.presets;
-        renderPresets(data.presets);
-      }
-      const lines = [];
-      ["base", "final"].forEach((k) => {
-        const m = state.models[k];
-        const dot = $(`dot-${k}`);
-        if (!m) return;
-        dot.className = m.ready ? "dot ready" : "dot";
-        lines.push(
-          `${m.name}：${m.ready ? `Ready (${m.latency_ms}ms)` : "启动/加载中…"}`
-        );
-      });
-      $("modal-live-status").innerHTML = lines.map((l) => `<div>• ${escapeHtml(l)}</div>`).join("");
-    } catch (_) {
-      // ignore transient poll error
-    }
-  }
-
-  function createModelCard(turnId, key, mobActive) {
-    const isFinal = key === "final";
-    const card = document.createElement("div");
-    card.className = `model-card ${key}${mobActive ? " mob-active" : ""}`;
-    card.dataset.key = key;
-    card.innerHTML = `
-      <div class="card-head">
-        <div class="card-id">
-          <span class="model-dot ${key}"></span>
-          <span class="card-title">${isFinal ? "Infra-LLM v2" : "Base Qwen4-35B"}</span>
-          <span class="score-tag ${key}">${isFinal ? "88.6%" : "67.3%"}</span>
-        </div>
-        <span class="state-chip" id="state-${turnId}-${key}"><span class="spinner"></span>等待响应</span>
-      </div>
-      <div class="card-body">
-        <details class="think-box" id="think-box-${turnId}-${key}" style="display:none;">
-          <summary><span id="think-label-${turnId}-${key}">思考过程</span><span>▾</span></summary>
-          <div class="think-content" id="think-body-${turnId}-${key}"></div>
-        </details>
-        <div class="md" id="ans-${turnId}-${key}"><span class="placeholder-msg">正在连接推理服务…</span></div>
-        <div class="error-box" id="err-${turnId}-${key}" style="display:none;"></div>
-      </div>
-      <div class="card-foot">
-        <div class="stats-row" id="stats-${turnId}-${key}"><span>等待首 Token…</span></div>
-        <div class="verify-row" id="verify-${turnId}-${key}"></div>
-      </div>
-    `;
-    return card;
-  }
-
-  function updateCardUI(turnId, key, ctx) {
-    const { think, answer, inThink } = splitThink(ctx.rawText);
-    const thinkBox = $(`think-box-${turnId}-${key}`);
-    const thinkLabel = $(`think-label-${turnId}-${key}`);
-    const thinkBody = $(`think-body-${turnId}-${key}`);
-    const ansEl = $(`ans-${turnId}-${key}`);
-    const errEl = $(`err-${turnId}-${key}`);
-    const statsEl = $(`stats-${turnId}-${key}`);
-    const segMini = $(`seg-mini-${turnId}-${key}`);
-
-    if (think || inThink) {
-      thinkBox.style.display = "";
-      if (!ctx.thinkTouched) {
-        thinkBox.open = inThink;
-      }
-      thinkLabel.textContent = inThink
-        ? `深度思考中 (${think.length} 字)`
-        : `深度思考过程 (${think.length} 字)`;
-      thinkBody.textContent = think;
-    }
-
-    if (answer) {
-      ansEl.innerHTML = renderMarkdown(answer);
-    } else if (think || inThink) {
-      ansEl.innerHTML = "";
-    }
-
-    if (ctx.error) {
-      errEl.style.display = "";
-      errEl.textContent = `异常：${ctx.error}`;
-    } else {
-      errEl.style.display = "none";
-    }
-
-    const elapsed = ctx.elapsedS > 0 ? ctx.elapsedS : (performance.now() - ctx.startMs) / 1000;
-    const parts = [];
-    if (ctx.ttftMs !== null) parts.push(`TTFT ${(ctx.ttftMs / 1000).toFixed(2)}s`);
-    parts.push(`${elapsed.toFixed(1)}s`);
-    if (ctx.completionTokens > 0) {
-      const tps = elapsed > 0.2 ? ` (${(ctx.completionTokens / elapsed).toFixed(1)} t/s)` : "";
-      parts.push(`${ctx.completionTokens} tok${tps}`);
-    }
-    parts.push(`${answer.length} 字`);
-    statsEl.innerHTML = parts.map((p) => `<span>${p}</span>`).join("");
-
-    if (segMini) {
-      if (ctx.done) {
-        const badge = ctx.verify && ctx.verify.checks && ctx.verify.checks.length > 0
-          ? (ctx.verify.all_passed ? " ✓" : " ✗")
-          : "";
-        segMini.textContent = `${answer.length}字${badge}`;
-      } else {
-        segMini.textContent = answer.length > 0 ? `${answer.length}字…` : "…";
-      }
-    }
-  }
-
-  function renderVerifyBadges(turnId, key, verify) {
-    const el = $(`verify-${turnId}-${key}`);
-    if (!verify || !verify.checks || verify.checks.length === 0) {
-      el.innerHTML = "";
-      return;
-    }
-    el.innerHTML = verify.checks
-      .map(
-        (c) =>
-          `<span class="v-badge ${c.passed ? "pass" : "fail"}" title="${escapeHtml(c.detail || "")}">${
-            c.passed ? "✓" : "✗"
-          } ${escapeHtml(c.label)}</span>`
-      )
-      .join("");
-  }
-
-  function sleep(ms, signal) {
-    return new Promise((resolve) => {
-      const id = setTimeout(resolve, ms);
-      if (signal) {
-        signal.addEventListener("abort", () => { clearTimeout(id); resolve(); }, { once: true });
-      }
-    });
-  }
-
-  async function runResumableJob(turnId, key, messages, opts, entry) {
-    const ctx = {
-      rawText: "",
-      seq: 0,
-      startMs: performance.now(),
-      ttftMs: null,
-      elapsedS: 0,
-      completionTokens: 0,
-      verify: null,
-      error: null,
-      done: false,
-      cancelled: false,
-      thinkTouched: false,
-    };
-
-    const thinkBox = $(`think-box-${turnId}-${key}`);
-    thinkBox.addEventListener("toggle", () => { ctx.thinkTouched = true; });
-    const stateEl = $(`state-${turnId}-${key}`);
-
-    let renderTimer = null;
-    const scheduleRender = (immediate = false) => {
-      if (immediate) {
-        if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
-        updateCardUI(turnId, key, ctx);
-        return;
-      }
-      if (renderTimer) return;
-      renderTimer = setTimeout(() => {
-        renderTimer = null;
-        updateCardUI(turnId, key, ctx);
-      }, 95);
-    };
-
-    try {
-      // 1. Create server-side decoupled generation job
-      const createRes = await fetch("/api/jobs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          target: key,
-          messages,
-          enable_thinking: opts.enableThinking,
-          max_tokens: opts.maxTokens,
-          temperature: opts.temperature,
-        }),
-        signal: entry.abort.signal,
-      });
-      if (!createRes.ok) {
-        throw new Error(`创建任务失败 HTTP ${createRes.status}`);
-      }
-      const { job_id: jobId } = await createRes.json();
-      entry.jobId = jobId;
-
-      // 2. Stream via chunked SSE with automatic reconnect (?after=seq),
-      //    25s stale-socket watchdog (server pings every 10s), and JSON poll fallback
-      let sseFailures = 0;
-      let pollMode = false;
-      let lastActivity = Date.now();
-      let activeAttemptAbort = null;
-
-      const onWake = () => {
-        if (!document.hidden && !ctx.done && !entry.userStopped && activeAttemptAbort) {
-          if (Date.now() - lastActivity > 8000) {
-            activeAttemptAbort.abort();
-          }
-        }
-      };
-      document.addEventListener("visibilitychange", onWake);
-      window.addEventListener("online", onWake);
-
-      try {
-        while (!ctx.done && !entry.userStopped) {
-          if (!pollMode) {
-            const attemptAbort = new AbortController();
-            activeAttemptAbort = attemptAbort;
-            const onStop = () => attemptAbort.abort();
-            entry.abort.signal.addEventListener("abort", onStop, { once: true });
-            const watchdog = setInterval(() => {
-              if (Date.now() - lastActivity > 25000) attemptAbort.abort();
-            }, 4000);
-
-            try {
-              lastActivity = Date.now();
-              const res = await fetch(`/api/jobs/${jobId}/stream?after=${ctx.seq}`, {
-                headers: { Accept: "text/event-stream" },
-                signal: attemptAbort.signal,
-              });
-              if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-              sseFailures = 0;
-              const reader = res.body.getReader();
-              const decoder = new TextDecoder("utf-8");
-              let buf = "";
-
-              while (true) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                lastActivity = Date.now();
-                buf += decoder.decode(value, { stream: true });
-                const lines = buf.split("\n");
-                buf = lines.pop() || "";
-
-                for (const rawLine of lines) {
-                  const line = rawLine.trim();
-                  if (!line || line.startsWith(":")) continue; // keep-alive ping updates lastActivity
-                  if (!line.startsWith("data:")) continue;
-                  const payload = line.slice(5).trim();
-                  if (!payload || payload === "[DONE]") continue;
-
-                  let evt;
-                  try { evt = JSON.parse(payload); } catch (_) { continue; }
-
-                  if (typeof evt.seq === "number" && evt.seq > ctx.seq) ctx.seq = evt.seq;
-                  if (typeof evt.ttft_ms === "number") ctx.ttftMs = evt.ttft_ms;
-                  if (typeof evt.elapsed_s === "number") ctx.elapsedS = evt.elapsed_s;
-                  if (typeof evt.completion_tokens === "number") ctx.completionTokens = evt.completion_tokens;
-
-                  if (evt.delta) {
-                    ctx.rawText += evt.delta;
-                    stateEl.innerHTML = `<span class="spinner"></span>生成中`;
-                    scheduleRender(false);
-                  }
-                  if (evt.done) {
-                    ctx.done = true;
-                    ctx.verify = evt.verify || null;
-                    ctx.error = evt.error || null;
-                    ctx.cancelled = Boolean(evt.cancelled);
-                  }
-                }
-              }
-            } catch (err) {
-              if (entry.userStopped) break;
-              sseFailures++;
-              stateEl.innerHTML = `<span class="spinner"></span>重连续传中…`;
-              if (sseFailures >= 2) pollMode = true;
-              await sleep(Math.min(800 * sseFailures, 2000), entry.abort.signal);
-            } finally {
-              clearInterval(watchdog);
-              activeAttemptAbort = null;
-              entry.abort.signal.removeEventListener("abort", onStop);
-            }
-          } else {
-            // Incremental JSON polling fallback (resilient to mobile background / strict proxies)
-            try {
-              const res = await fetch(`/api/jobs/${jobId}?after=${ctx.seq}`, {
-                signal: entry.abort.signal,
-              });
-              if (!res.ok) throw new Error(`HTTP ${res.status}`);
-              const data = await res.json();
-              if (typeof data.next_seq === "number" && data.next_seq > ctx.seq) ctx.seq = data.next_seq;
-              if (typeof data.ttft_ms === "number") ctx.ttftMs = data.ttft_ms;
-              if (typeof data.elapsed_s === "number") ctx.elapsedS = data.elapsed_s;
-              if (typeof data.completion_tokens === "number") ctx.completionTokens = data.completion_tokens;
-              if (data.delta) {
-                ctx.rawText += data.delta;
-                stateEl.innerHTML = `<span class="spinner"></span>生成中`;
-                scheduleRender(false);
-              }
-              if (data.done) {
-                ctx.done = true;
-                ctx.verify = data.verify || null;
-                ctx.error = data.error || null;
-                ctx.cancelled = Boolean(data.cancelled);
-                break;
-              }
-            } catch (_) {
-              if (entry.userStopped) break;
-              stateEl.innerHTML = `<span class="spinner"></span>等待网络恢复…`;
-            }
-            await sleep(900, entry.abort.signal);
-          }
-        }
-      } finally {
-        document.removeEventListener("visibilitychange", onWake);
-        window.removeEventListener("online", onWake);
-      }
-
-      ctx.done = true;
-      scheduleRender(true);
-      if (ctx.verify) renderVerifyBadges(turnId, key, ctx.verify);
-
-      if (entry.userStopped || ctx.cancelled) {
-        stateEl.textContent = "已停止";
-      } else if (ctx.error) {
-        stateEl.innerHTML = `<span style="color:var(--err);">失败</span>`;
-      } else {
-        stateEl.innerHTML = `<span style="color:var(--accent);">●</span> 完成`;
-        const { answer } = splitThink(ctx.rawText);
-        state.history[key].push({ role: "assistant", content: answer || ctx.rawText });
-      }
-    } catch (err) {
-      if (!entry.userStopped) {
-        ctx.error = err.message || String(err);
-        stateEl.innerHTML = `<span style="color:var(--err);">失败</span>`;
-      } else {
-        stateEl.textContent = "已停止";
-      }
-      ctx.done = true;
-      scheduleRender(true);
-    }
-    return ctx;
-  }
-
-  function renderTurnDelta(turnEl, baseCtx, finalCtx) {
-    if (!baseCtx || !finalCtx || baseCtx.error || finalCtx.error) return;
-    const baseAns = splitThink(baseCtx.rawText).answer;
-    const finalAns = splitThink(finalCtx.rawText).answer;
-    if (!baseAns && !finalAns) return;
-    const pct = baseAns.length > 0 ? Math.round(((finalAns.length - baseAns.length) / baseAns.length) * 100) : 0;
-    const pctStr = pct > 0 ? `+${pct}%` : `${pct}%`;
-
-    const bOk = baseCtx.verify && baseCtx.verify.checks.length > 0
-      ? (baseCtx.verify.all_passed ? "✓ 通过" : "✗ 失败")
-      : "—";
-    const fOk = finalCtx.verify && finalCtx.verify.checks.length > 0
-      ? (finalCtx.verify.all_passed ? "✓ 通过" : "✗ 失败")
-      : "—";
-
-    const bar = document.createElement("div");
-    bar.className = "delta-bar";
-    bar.innerHTML = `
-      <span>字数：Base <strong>${baseAns.length}</strong> vs v2 <strong>${finalAns.length}</strong> (${pctStr})</span>
-      <span>代码校验：Base <strong>${bOk}</strong> · v2 <strong style="color:var(--accent);">${fOk}</strong></span>
-    `;
-    turnEl.appendChild(bar);
-  }
-
-  function setRunningUI(running) {
-    state.running = running;
-    const btn = $("btn-action");
-    if (running) {
-      btn.className = "send-btn stop";
-      btn.textContent = "■";
-      btn.title = "停止生成";
-    } else {
-      btn.className = "send-btn";
-      btn.textContent = "↑";
-      btn.title = "发送对比";
-    }
-  }
-
-  function stopAll() {
-    state.activeJobs.forEach((entry) => {
-      entry.userStopped = true;
-      entry.abort.abort();
-      if (entry.jobId) {
-        fetch(`/api/jobs/${entry.jobId}/cancel`, { method: "POST" }).catch(() => {});
-      }
-    });
-  }
-
-  async function sendPrompt() {
-    const input = $("prompt-input");
-    const text = input.value.trim();
-    if (!text || state.running) return;
-
-    $("settings-popover").classList.remove("open");
-    const mode = $("sel-mode").value;
-    const targets = mode === "both" ? ["base", "final"] : [mode];
-    const opts = {
-      enableThinking: state.enableThinking,
-      maxTokens: parseInt($("sel-max-tokens").value, 10),
-      temperature: parseFloat($("sel-temp").value),
-    };
-
-    input.value = "";
-    input.style.height = "auto";
-    $("welcome").style.display = "none";
-
-    const turnId = ++state.turnCounter;
+  function createTurnDOM(sessionId, turn) {
     const turnEl = document.createElement("div");
     turnEl.className = "turn";
+    turnEl.id = `turn-${turn.id}`;
 
     const userRow = document.createElement("div");
     userRow.className = "user-row";
     userRow.innerHTML = `
       <div class="user-bubble">
-        <div class="user-text">${escapeHtml(text)}</div>
+        <div class="user-text">${escapeHtml(turn.prompt)}</div>
         <div class="user-meta mono">
-          <span>${opts.enableThinking ? "Thinking ON" : "Thinking OFF"}</span>
-          <span>· ${opts.maxTokens} tok</span>
+          <span>${turn.opts.enableThinking ? "Thinking ON" : "Thinking OFF"}</span>
+          <span>· ${turn.opts.maxTokens} tok</span>
         </div>
       </div>
     `;
     turnEl.appendChild(userRow);
 
     const grid = document.createElement("div");
-    grid.className = `compare-grid${targets.length === 1 ? " single" : " tabbed"}`;
+    grid.className = `compare-grid${turn.targets.length === 1 ? " single" : " tabbed"}`;
+    grid.id = `grid-${turn.id}`;
 
-    if (targets.length === 2) {
-      // Mobile segmented tab switcher (defaults to Infra-LLM v2 tab, instant tap to Base)
+    if (turn.targets.length === 2) {
       const tabBar = document.createElement("div");
       tabBar.className = "mobile-tabs";
       tabBar.innerHTML = `
         <div class="seg-control">
           <button type="button" class="seg-btn active" data-key="final">
-            Infra-LLM v2 <span class="seg-mini" id="seg-mini-${turnId}-final">…</span>
+            Infra-LLM v2 <span class="seg-mini" id="seg-mini-${turn.id}-final">…</span>
           </button>
           <button type="button" class="seg-btn" data-key="base">
-            Base Qwen4 <span class="seg-mini" id="seg-mini-${turnId}-base">…</span>
+            Base Qwen4 <span class="seg-mini" id="seg-mini-${turn.id}-base">…</span>
           </button>
         </div>
         <button type="button" class="stack-toggle" title="切换上下并排显示">并排</button>
@@ -1611,68 +1370,598 @@
           grid.querySelectorAll(".model-card").forEach((c) => {
             c.classList.toggle("mob-active", c.dataset.key === k);
           });
+          // Render the newly revealed tab immediately!
+          const resp = turn.responses[k];
+          if (resp) updateCardUI(turn.id, k, resp, true);
         });
       });
 
       stackBtn.addEventListener("click", () => {
         const stacked = grid.classList.toggle("tabbed") === false;
         stackBtn.classList.toggle("active", stacked);
+        if (stacked) {
+          turn.targets.forEach((k) => {
+            if (turn.responses[k]) updateCardUI(turn.id, k, turn.responses[k], true);
+          });
+        }
       });
 
       turnEl.appendChild(tabBar);
     }
 
-    targets.forEach((k) => {
-      const mobActive = targets.length === 1 || k === "final";
-      grid.appendChild(createModelCard(turnId, k, mobActive));
+    turn.targets.forEach((k) => {
+      const isFinal = k === "final";
+      const mobActive = turn.targets.length === 1 || k === "final";
+      const card = document.createElement("div");
+      card.className = `model-card ${k}${mobActive ? " mob-active" : ""}`;
+      card.id = `card-${turn.id}-${k}`;
+      card.dataset.key = k;
+      card.innerHTML = `
+        <div class="card-head">
+          <div class="card-id">
+            <span class="model-dot ${k}"></span>
+            <span class="card-title">${isFinal ? "Infra-LLM v2" : "Base Qwen4-35B"}</span>
+            <span class="score-tag ${k}">${isFinal ? "88.6%" : "67.3%"}</span>
+          </div>
+          <span class="state-chip" id="state-${turn.id}-${k}"></span>
+        </div>
+        <div class="card-body">
+          <details class="think-box" id="think-box-${turn.id}-${k}" style="display:none;">
+            <summary><span id="think-label-${turn.id}-${k}">思考过程</span><span>▾</span></summary>
+            <div class="think-content" id="think-body-${turn.id}-${k}"></div>
+          </details>
+          <div class="md" id="ans-${turn.id}-${k}"><span class="placeholder-msg">正在连接推理服务…</span></div>
+          <div class="error-box" id="err-${turn.id}-${k}" style="display:none;"></div>
+        </div>
+        <div class="card-foot">
+          <div class="stats-row" id="stats-${turn.id}-${k}"><span>等待首 Token…</span></div>
+          <div class="verify-row" id="verify-${turn.id}-${k}"></div>
+        </div>
+      `;
+      const tb = card.querySelector(`#think-box-${turn.id}-${k}`);
+      tb.addEventListener("toggle", () => {
+        if (turn.responses[k]) turn.responses[k]._thinkTouched = true;
+      });
+      grid.appendChild(card);
     });
     turnEl.appendChild(grid);
 
-    $("turns").appendChild(turnEl);
-    turnEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    const deltaSlot = document.createElement("div");
+    deltaSlot.id = `delta-${turn.id}`;
+    turnEl.appendChild(deltaSlot);
 
-    setRunningUI(true);
-    state.activeJobs = [];
+    return turnEl;
+  }
 
-    const promises = targets.map((key) => {
-      if (state.history[key].length === 0) {
-        state.history[key].push({ role: "system", content: state.systemPrompt });
+  function isCardHiddenOnMobile(turnId, key) {
+    if (window.innerWidth >= 860) return false;
+    const grid = $(`grid-${turnId}`);
+    const card = $(`card-${turnId}-${key}`);
+    if (!grid || !card) return false;
+    return grid.classList.contains("tabbed") && !card.classList.contains("mob-active");
+  }
+
+  function updateCardUI(turnId, key, resp, forceRender = false) {
+    const ansEl = $(`ans-${turnId}-${key}`);
+    if (!ansEl) return; // user switched to another session
+
+    const { think, answer, inThink } = splitThink(resp.rawText || "");
+    const stateEl = $(`state-${turnId}-${key}`);
+    const segMini = $(`seg-mini-${turnId}-${key}`);
+
+    // Always update compact state & mobile tab counters
+    if (resp.done) {
+      if (resp.cancelled) {
+        stateEl.textContent = "已停止";
+      } else if (resp.error) {
+        stateEl.innerHTML = '<span style="color:var(--err);">失败</span>';
+      } else {
+        stateEl.innerHTML = '<span style="color:var(--accent);">●</span> 完成';
       }
-      state.history[key].push({ role: "user", content: text });
-      const entry = { jobId: null, abort: new AbortController(), userStopped: false };
-      state.activeJobs.push(entry);
-      return runResumableJob(turnId, key, [...state.history[key]], opts, entry);
-    });
-
-    const results = await Promise.all(promises);
-    if (targets.length === 2) {
-      renderTurnDelta(turnEl, results[0], results[1]);
+    } else if (resp._statusText) {
+      stateEl.innerHTML = `<span class="spinner"></span>${escapeHtml(resp._statusText)}`;
+    } else {
+      stateEl.innerHTML = '<span class="spinner"></span>生成中';
     }
 
-    state.activeJobs = [];
-    setRunningUI(false);
+    if (segMini) {
+      if (resp.done) {
+        const badge = resp.verify && resp.verify.checks && resp.verify.checks.length > 0
+          ? (resp.verify.all_passed ? " ✓" : " ✗")
+          : "";
+        segMini.textContent = `${answer.length}字${badge}`;
+      } else {
+        segMini.textContent = answer.length > 0 ? `${answer.length}字…` : "…";
+      }
+    }
+
+    // Skip expensive Markdown DOM rebuild on hidden mobile tab while streaming
+    if (!forceRender && !resp.done && isCardHiddenOnMobile(turnId, key)) {
+      return;
+    }
+
+    const thinkBox = $(`think-box-${turnId}-${key}`);
+    const thinkLabel = $(`think-label-${turnId}-${key}`);
+    const thinkBody = $(`think-body-${turnId}-${key}`);
+    const errEl = $(`err-${turnId}-${key}`);
+    const statsEl = $(`stats-${turnId}-${key}`);
+
+    if (think || inThink) {
+      thinkBox.style.display = "";
+      if (!resp._thinkTouched) thinkBox.open = inThink;
+      thinkLabel.textContent = inThink
+        ? `深度思考中 (${think.length} 字)`
+        : `深度思考过程 (${think.length} 字)`;
+      thinkBody.textContent = think;
+    } else {
+      thinkBox.style.display = "none";
+    }
+
+    if (answer) {
+      ansEl.innerHTML = renderMarkdown(answer, `${turnId}:${key}`);
+    } else if (think || inThink) {
+      ansEl.innerHTML = "";
+    } else if (!resp.done) {
+      ansEl.innerHTML = '<span class="placeholder-msg">正在连接推理服务…</span>';
+    }
+
+    if (resp.error) {
+      errEl.style.display = "";
+      errEl.textContent = `异常：${resp.error}`;
+    } else {
+      errEl.style.display = "none";
+    }
+
+    const elapsed = resp.elapsedS || 0;
+    const parts = [];
+    if (typeof resp.ttftMs === "number") parts.push(`TTFT ${(resp.ttftMs / 1000).toFixed(2)}s`);
+    if (elapsed > 0) parts.push(`${elapsed.toFixed(1)}s`);
+    if (resp.completionTokens > 0) {
+      const tps = elapsed > 0.2 ? ` (${(resp.completionTokens / elapsed).toFixed(1)} t/s)` : "";
+      parts.push(`${resp.completionTokens} tok${tps}`);
+    }
+    parts.push(`${answer.length} 字`);
+    statsEl.innerHTML = parts.map((p) => `<span>${p}</span>`).join("");
+
+    const vEl = $(`verify-${turnId}-${key}`);
+    if (resp.verify && resp.verify.checks && resp.verify.checks.length > 0) {
+      vEl.innerHTML = resp.verify.checks
+        .map(
+          (c) =>
+            `<span class="v-badge ${c.passed ? "pass" : "fail"}" title="${escapeHtml(c.detail || "")}">${
+              c.passed ? "✓" : "✗"
+            } ${escapeHtml(c.label)}</span>`
+        )
+        .join("");
+    } else {
+      vEl.innerHTML = "";
+    }
+  }
+
+  function updateTurnDelta(turn) {
+    const slot = $(`delta-${turn.id}`);
+    if (!slot || turn.targets.length !== 2) return;
+    const b = turn.responses.base;
+    const f = turn.responses.final;
+    if (!b || !f || !b.done || !f.done || b.error || f.error) {
+      slot.innerHTML = "";
+      return;
+    }
+    const baseAns = splitThink(b.rawText || "").answer;
+    const finalAns = splitThink(f.rawText || "").answer;
+    if (!baseAns && !finalAns) return;
+    const pct = baseAns.length > 0 ? Math.round(((finalAns.length - baseAns.length) / baseAns.length) * 100) : 0;
+    const pctStr = pct > 0 ? `+${pct}%` : `${pct}%`;
+    const bOk = b.verify && b.verify.checks.length > 0 ? (b.verify.all_passed ? "✓ 通过" : "✗ 失败") : "—";
+    const fOk = f.verify && f.verify.checks.length > 0 ? (f.verify.all_passed ? "✓ 通过" : "✗ 失败") : "—";
+    slot.innerHTML = `
+      <div class="delta-bar">
+        <span>字数：Base <strong>${baseAns.length}</strong> vs v2 <strong>${finalAns.length}</strong> (${pctStr})</span>
+        <span>代码校验：Base <strong>${bOk}</strong> · v2 <strong style="color:var(--accent);">${fOk}</strong></span>
+      </div>
+    `;
+  }
+
+  function renderCurrentSession() {
+    const turnsEl = $("turns");
+    turnsEl.innerHTML = "";
+    codeStore.clear();
+
+    const sess = getCurrentSession();
+    if (!sess || !sess.turns || sess.turns.length === 0) {
+      $("welcome").style.display = "";
+      return;
+    }
+    $("welcome").style.display = "none";
+
+    sess.turns.forEach((turn) => {
+      turnsEl.appendChild(createTurnDOM(sess.id, turn));
+      turn.targets.forEach((k) => {
+        const resp = turn.responses[k];
+        if (resp) {
+          updateCardUI(turn.id, k, resp, true);
+          // Auto-resume any unfinished server-side job after page reload or session switch!
+          const ctrlKey = `${sess.id}:${turn.id}:${k}`;
+          if (!resp.done && resp.jobId && !state.activeControllers.has(ctrlKey)) {
+            attachToJob(sess, turn, k, resp);
+          }
+        }
+      });
+      updateTurnDelta(turn);
+    });
+  }
+
+  function sleep(ms, signal) {
+    return new Promise((resolve) => {
+      const id = setTimeout(resolve, ms);
+      if (signal) {
+        signal.addEventListener("abort", () => { clearTimeout(id); resolve(); }, { once: true });
+      }
+    });
+  }
+
+  function stopSessionJobs(sessionId, cancelServer = true) {
+    for (const [ctrlKey, entry] of Array.from(state.activeControllers.entries())) {
+      if (!ctrlKey.startsWith(sessionId + ":")) continue;
+      entry.userStopped = true;
+      if (entry.reader) {
+        try { entry.reader.cancel().catch(() => {}); } catch (_) {}
+      }
+      entry.abort.abort();
+      if (cancelServer && entry.jobId) {
+        fetch(`/api/jobs/${entry.jobId}/cancel`, { method: "POST" }).catch(() => {});
+      }
+      state.activeControllers.delete(ctrlKey);
+    }
+    syncActionButton();
+    renderHistoryDrawer();
+  }
+
+  async function attachToJob(sess, turn, key, resp) {
+    const ctrlKey = `${sess.id}:${turn.id}:${key}`;
+    const entry = { jobId: resp.jobId, abort: new AbortController(), reader: null, userStopped: false };
+    state.activeControllers.set(ctrlKey, entry);
+    syncActionButton();
+    renderHistoryDrawer();
+
+    let renderTimer = null;
+    const scheduleUI = (immediate = false) => {
+      if (immediate) {
+        if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+        if (state.currentSessionId === sess.id) updateCardUI(turn.id, key, resp, true);
+        return;
+      }
+      if (renderTimer) return;
+      // 250ms throttle keeps mobile WebKit smooth & prevents memory/layout thrash
+      renderTimer = setTimeout(() => {
+        renderTimer = null;
+        if (state.currentSessionId === sess.id) updateCardUI(turn.id, key, resp, false);
+      }, 250);
+    };
+
+    const applyDelta = (fromSeq, nextSeq, delta) => {
+      if (typeof nextSeq !== "number" || nextSeq <= (resp.seq || 0)) return;
+      // Strict idempotent sequence guard: never append duplicate chunks!
+      if (delta && typeof fromSeq === "number" && fromSeq === (resp.seq || 0)) {
+        resp.rawText = (resp.rawText || "") + delta;
+        resp.seq = nextSeq;
+      } else if (delta && (resp.seq || 0) === 0 && fromSeq === 0) {
+        resp.rawText = delta;
+        resp.seq = nextSeq;
+      } else if (nextSeq > (resp.seq || 0) && !delta) {
+        resp.seq = nextSeq;
+      }
+    };
+
+    let sseFailures = 0;
+    let pollMode = false;
+
+    try {
+      while (!resp.done && !entry.userStopped) {
+        if (!pollMode) {
+          const attemptAbort = new AbortController();
+          const onStop = () => {
+            if (entry.reader) {
+              try { entry.reader.cancel().catch(() => {}); } catch (_) {}
+            }
+            attemptAbort.abort();
+          };
+          entry.abort.signal.addEventListener("abort", onStop, { once: true });
+
+          let lastActivity = Date.now();
+          const watchdog = setInterval(() => {
+            // Server sends `: ping` every 10s; only trip after 60s of true silence
+            if (Date.now() - lastActivity > 60000) attemptAbort.abort();
+          }, 5000);
+
+          try {
+            const res = await fetch(`/api/jobs/${resp.jobId}/stream?after=${resp.seq || 0}`, {
+              headers: { Accept: "text/event-stream" },
+              signal: attemptAbort.signal,
+            });
+            if (res.status === 404) {
+              resp.done = true;
+              resp.error = "任务已过期（服务重启或超时）";
+              break;
+            }
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+            sseFailures = 0;
+            const reader = res.body.getReader();
+            entry.reader = reader;
+            const decoder = new TextDecoder("utf-8");
+            let buf = "";
+
+            while (!entry.userStopped) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              lastActivity = Date.now();
+              buf += decoder.decode(value, { stream: true });
+              const lines = buf.split("\n");
+              buf = lines.pop() || "";
+
+              for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line || line.startsWith(":")) continue;
+                if (!line.startsWith("data:")) continue;
+                const payload = line.slice(5).trim();
+                if (!payload || payload === "[DONE]") continue;
+
+                let evt;
+                try { evt = JSON.parse(payload); } catch (_) { continue; }
+
+                if (typeof evt.ttft_ms === "number") resp.ttftMs = evt.ttft_ms;
+                if (typeof evt.elapsed_s === "number") resp.elapsedS = evt.elapsed_s;
+                if (typeof evt.completion_tokens === "number") resp.completionTokens = evt.completion_tokens;
+
+                if (evt.delta) {
+                  applyDelta(evt.from_seq, evt.seq, evt.delta);
+                  resp._statusText = "生成中";
+                  scheduleUI(false);
+                  saveSessions(false);
+                }
+                if (evt.done) {
+                  resp.done = true;
+                  resp.verify = evt.verify || null;
+                  resp.error = evt.error || null;
+                  resp.cancelled = Boolean(evt.cancelled);
+                }
+              }
+            }
+            // If stream ended cleanly without evt.done (e.g. proxy closed idle connection),
+            // switch cleanly to incremental JSON polling instead of hammering SSE
+            if (!resp.done && !entry.userStopped) {
+              sseFailures++;
+              if (sseFailures >= 2) pollMode = true;
+              await sleep(600, entry.abort.signal);
+            }
+          } catch (_) {
+            if (entry.userStopped) break;
+            sseFailures++;
+            resp._statusText = "续传中…";
+            scheduleUI(false);
+            if (sseFailures >= 2) pollMode = true;
+            await sleep(Math.min(800 * sseFailures, 2000), entry.abort.signal);
+          } finally {
+            clearInterval(watchdog);
+            entry.reader = null;
+            entry.abort.signal.removeEventListener("abort", onStop);
+          }
+        } else {
+          // Ultra-stable incremental JSON polling fallback
+          try {
+            const res = await fetch(`/api/jobs/${resp.jobId}?after=${resp.seq || 0}`, {
+              signal: entry.abort.signal,
+            });
+            if (res.status === 404) {
+              resp.done = true;
+              resp.error = "任务已过期";
+              break;
+            }
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            if (typeof data.ttft_ms === "number") resp.ttftMs = data.ttft_ms;
+            if (typeof data.elapsed_s === "number") resp.elapsedS = data.elapsed_s;
+            if (typeof data.completion_tokens === "number") resp.completionTokens = data.completion_tokens;
+            if (data.delta) {
+              applyDelta(data.from_seq, data.next_seq, data.delta);
+              resp._statusText = "生成中";
+              scheduleUI(false);
+              saveSessions(false);
+            }
+            if (data.done) {
+              resp.done = true;
+              resp.verify = data.verify || null;
+              resp.error = data.error || null;
+              resp.cancelled = Boolean(data.cancelled);
+              break;
+            }
+          } catch (_) {
+            if (entry.userStopped) break;
+            resp._statusText = "等待恢复…";
+            scheduleUI(false);
+          }
+          await sleep(800, entry.abort.signal);
+        }
+      }
+    } finally {
+      state.activeControllers.delete(ctrlKey);
+      if (entry.userStopped && !resp.done) {
+        resp.done = true;
+        resp.cancelled = true;
+      }
+      sess.updatedAt = Date.now();
+      scheduleUI(true);
+      if (state.currentSessionId === sess.id) updateTurnDelta(turn);
+      saveSessions(true);
+      syncActionButton();
+      renderHistoryDrawer();
+    }
+  }
+
+  function buildMessagesFor(sess, key, newPrompt) {
+    const msgs = [{ role: "system", content: state.systemPrompt }];
+    (sess.turns || []).forEach((t) => {
+      const r = t.responses && t.responses[key];
+      if (r && r.done && !r.error && !r.cancelled && r.rawText) {
+        msgs.push({ role: "user", content: t.prompt });
+        const { answer } = splitThink(r.rawText);
+        msgs.push({ role: "assistant", content: answer || r.rawText });
+      }
+    });
+    msgs.push({ role: "user", content: newPrompt });
+    return msgs;
+  }
+
+  async function sendPrompt() {
+    const input = $("prompt-input");
+    const text = input.value.trim();
+    if (!text || isCurrentRunning()) return;
+
+    $("settings-popover").classList.remove("open");
+    const mode = $("sel-mode").value;
+    const targets = mode === "both" ? ["base", "final"] : [mode];
+    const opts = {
+      enableThinking: state.enableThinking,
+      maxTokens: parseInt($("sel-max-tokens").value, 10),
+      temperature: parseFloat($("sel-temp").value),
+    };
+
+    let sess = getCurrentSession();
+    if (!sess) {
+      sess = {
+        id: uid(),
+        title: text.replace(/\s+/g, " ").slice(0, 36),
+        updatedAt: Date.now(),
+        turns: [],
+      };
+      state.sessions.unshift(sess);
+      state.currentSessionId = sess.id;
+    }
+
+    const messagesByTarget = {};
+    targets.forEach((k) => {
+      messagesByTarget[k] = buildMessagesFor(sess, k, text);
+    });
+
+    const turn = {
+      id: uid(),
+      prompt: text,
+      opts,
+      targets,
+      responses: {},
+    };
+    targets.forEach((k) => {
+      turn.responses[k] = {
+        jobId: null,
+        rawText: "",
+        seq: 0,
+        ttftMs: null,
+        elapsedS: 0,
+        completionTokens: 0,
+        verify: null,
+        error: null,
+        done: false,
+        cancelled: false,
+        _statusText: "等待响应",
+      };
+    });
+
+    sess.turns.push(turn);
+    sess.updatedAt = Date.now();
+    saveSessions(true);
+
+    input.value = "";
+    input.style.height = "auto";
+    $("welcome").style.display = "none";
+
+    const turnEl = createTurnDOM(sess.id, turn);
+    $("turns").appendChild(turnEl);
+    turn.targets.forEach((k) => updateCardUI(turn.id, k, turn.responses[k], true));
+    turnEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    renderHistoryDrawer();
+
+    // Create server-side jobs concurrently and attach resumable streams
+    await Promise.all(
+      targets.map(async (key) => {
+        const resp = turn.responses[key];
+        try {
+          const createRes = await fetch("/api/jobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              target: key,
+              messages: messagesByTarget[key],
+              enable_thinking: opts.enableThinking,
+              max_tokens: opts.maxTokens,
+              temperature: opts.temperature,
+            }),
+          });
+          if (!createRes.ok) throw new Error(`创建任务失败 HTTP ${createRes.status}`);
+          const { job_id: jobId } = await createRes.json();
+          resp.jobId = jobId;
+          saveSessions(true);
+          await attachToJob(sess, turn, key, resp);
+        } catch (err) {
+          resp.done = true;
+          resp.error = err.message || String(err);
+          if (state.currentSessionId === sess.id) {
+            updateCardUI(turn.id, key, resp, true);
+            updateTurnDelta(turn);
+          }
+          saveSessions(true);
+          syncActionButton();
+        }
+      })
+    );
+  }
+
+  async function refreshStatus() {
+    if (state.activeControllers.size > 0 || document.hidden) return;
+    try {
+      const res = await fetch("/api/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.models = data.models || {};
+      if (data.default_system_prompt) state.systemPrompt = data.default_system_prompt;
+      const lines = [];
+      ["base", "final"].forEach((k) => {
+        const m = state.models[k];
+        const dot = $(`dot-${k}`);
+        if (!m) return;
+        dot.className = m.ready ? "dot ready" : "dot";
+        const eng = m.owned_by ? ` · ${m.owned_by}` : "";
+        lines.push(`${m.name}：${m.ready ? `Ready (${m.latency_ms}ms${eng})` : "启动/加载中…"}`);
+      });
+      $("modal-live-status").innerHTML = lines.map((l) => `<div>• ${escapeHtml(l)}</div>`).join("");
+    } catch (_) {}
   }
 
   function updateParamSummary() {
     const modeMap = { both: "双模型", final: "仅 v2", base: "仅 Base" };
     const mode = modeMap[$("sel-mode").value] || "双模型";
-    const maxTok = $("sel-max-tokens").value;
-    const temp = $("sel-temp").value;
-    $("param-summary").textContent = `${mode} · ${maxTok} tok · T=${temp}`;
+    $("param-summary").textContent = `${mode} · ${$("sel-max-tokens").value} tok · T=${$("sel-temp").value}`;
   }
 
-  // Event listeners
+  // Event bindings
   $("btn-action").addEventListener("click", () => {
-    if (state.running) stopAll();
-    else sendPrompt();
+    if (isCurrentRunning() && state.currentSessionId) {
+      stopSessionJobs(state.currentSessionId, true);
+    } else {
+      sendPrompt();
+    }
   });
+  $("btn-new").addEventListener("click", startNewSession);
+  $("btn-drawer-new").addEventListener("click", () => { closeDrawer(); startNewSession(); });
+  $("btn-history").addEventListener("click", openDrawer);
+  $("btn-close-drawer").addEventListener("click", closeDrawer);
+  $("drawer-backdrop").addEventListener("click", closeDrawer);
 
   $("btn-think").addEventListener("click", () => {
     state.enableThinking = !state.enableThinking;
     $("btn-think").classList.toggle("active", state.enableThinking);
     $("btn-think").textContent = state.enableThinking ? "🧠 深度思考 ON" : "深度思考";
   });
-
   $("btn-settings").addEventListener("click", (e) => {
     e.stopPropagation();
     $("settings-popover").classList.toggle("open");
@@ -1684,26 +1973,18 @@
     }
     const copyBtn = e.target.closest(".copy-btn");
     if (copyBtn) {
-      navigator.clipboard
-        .writeText(decodeURIComponent(copyBtn.dataset.code || ""))
-        .then(() => {
+      const entry = codeStore.get(Number(copyBtn.dataset.cid));
+      if (entry && navigator.clipboard) {
+        navigator.clipboard.writeText(entry.text).then(() => {
           copyBtn.textContent = "已复制";
           setTimeout(() => (copyBtn.textContent = "复制"), 1400);
-        })
-        .catch(() => {});
+        }).catch(() => {});
+      }
     }
   });
 
   ["sel-mode", "sel-max-tokens", "sel-temp"].forEach((id) => {
     $(id).addEventListener("change", updateParamSummary);
-  });
-
-  $("btn-clear").addEventListener("click", () => {
-    if (state.running) stopAll();
-    state.history = { base: [], final: [] };
-    state.turnCounter = 0;
-    $("turns").innerHTML = "";
-    $("welcome").style.display = "";
   });
 
   $("btn-theme").addEventListener("click", () => {
@@ -1731,23 +2012,17 @@
     e.target.style.height = Math.min(e.target.scrollHeight, 140) + "px";
   });
 
-  // Refresh status when returning from background on mobile
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !state.running) refreshStatus();
+    if (!document.hidden && state.activeControllers.size === 0) refreshStatus();
   });
 
-  const DEFAULT_PRESETS = [
-    { id: "roce-pfc", domain: "AI Infra", tag: "ai", title: "RoCEv2 DCQCN 失效与 PFC 死锁排查脚本", prompt: "64 节点 8×H800 RoCEv2 训练集群中，AllReduce 带宽骤降且交换机频繁触发 PFC Deadlock Watchdog。宿主机监控显示 `np_cnp_sent = 0`、`rp_cnp_handled = 0`，而训练容器配置了 `NCCL_IB_TC=104`、`NCCL_IB_SL=3`。请分析完整故障链路根因，并编写一个可通过 `bash -n` 语法校验的 ` ```bash ` 宿主机巡检与修复脚本，检查并配置 `mlx5` 网卡的 `trust dscp`、ECN 与 PFC 队列映射。" },
-    { id: "gpu-xid", domain: "AI Infra", tag: "ai", title: "GPU Xid 63/64/79 掉卡分析与 K8s 自动隔离", prompt: "某 GPU 计算节点 `gpu-node-017` 在训练时异常退出，`dmesg -T` 出现：\n`NVRM: Xid (PCI:0000:c1:00): 63, Row Remapper: New row remapping pending (DBE)`\n`NVRM: Xid (PCI:0000:c1:00): 64, Row Remapper: Failure to remap row`\n`NVRM: Xid (PCI:0000:c1:00): 79, GPU has fallen off the bus.`\n`pcieport 0000:c0:01.0: AER: Uncorrected (Fatal) error received: 0000:c1:00.0`\n\n请解释 Xid 63/64/79 的硬件含义与不可通过重启恢复的原因，并编写一个可通过 `bash -n` 校验的 ` ```bash ` 巡检与 K8s 隔离脚本（使用 `$NODE_NAME`、`$BDF` 变量），检查 PCIe 在线状态、采集 Row Remapper/ECC 与 AER 日志并执行 `cordon` + `taint`。" },
-    { id: "thp-softlockup", domain: "Linux/eBPF", tag: "linux", title: "THP Order-9 内存碎片与 Soft Lockup 调优", prompt: "一台 512 GiB 内存的数据库宿主机仍有 95 GiB 可用内存，但高峰期频繁触发 `watchdog: BUG: soft lockup` 且 `compact_stall` 飙升，`/sys/kernel/mm/transparent_hugepage/defrag` 当前为 `always`。请解释外部内存碎片导致 Order-9 (2MiB) 分配阻塞的内核机制，并给出一个可通过 `bash -n` 校验的 ` ```bash ` 诊断与在线安全调优脚本（采集 `/proc/buddyinfo`、`/proc/vmstat`，调整 THP defrag 与 `vm.min_free_kbytes`/`vm.compaction_proactiveness`）。" },
-    { id: "k8s-multiattach", domain: "K8s Ops", tag: "k8s", title: "Pod Terminating 卡死 + PVC Multi-Attach 恢复", prompt: "Kubernetes 集群中某有状态应用因节点失联发生重建，旧 Pod 一直卡在 `Terminating` 状态，新 Pod 调度到健康节点后持续报错 `Multi-Attach error for volume \"pvc-xxx\" Volume is already exclusively attached to one node and can't be attached to another`。请给出根因链路、3 条关键排查命令，以及避免脑裂数据损坏的安全恢复步骤（明确说明为何不能盲目 `--force --grace-period=0`）。" },
-    { id: "k8s-webhook", domain: "K8s Ops", tag: "k8s", title: "Admission Webhook failurePolicy 死锁修复", prompt: "安全团队上线了一个 `ValidatingWebhookConfiguration`，设置 `failurePolicy: Fail` 且 `timeoutSeconds: 30`，未排除系统命名空间。当 webhook Pod 全部重启后，整个集群无法新建任何 Pod（包括 webhook 自身），且 kube-apiserver APF 队列被打满。请解释循环死锁与 APF 耗尽根因，并给出可直接通过 YAML 校验的修复版 ` ```yaml `（包含 `ValidatingWebhookConfiguration` 排除 `kube-system`/`security-system`、合理 `timeoutSeconds`、以及 `policy/v1` `PodDisruptionBudget`）。" },
-    { id: "go-concurrency", domain: "Infra Dev", tag: "dev", title: "Go 并发 HTTP 探测器竞态与泄漏重构", prompt: "以下 Go 健康检查函数在生产环境出现 goroutine 泄漏、slice data race 以及大量 TIME_WAIT 连接耗尽：\n```go\nfunc ProbeAll(urls []string) []error {\n    var errs []error\n    ch := make(chan error)\n    for _, u := range urls {\n        go func() {\n            resp, err := http.Get(u)\n            if err != nil { ch <- err; return }\n            errs = append(errs, nil)\n            ch <- nil\n            _ = resp\n        }()\n    }\n    return errs\n}\n```\n请逐项指出所有并发与连接管理缺陷，并给出一个完整可编译的 ` ```go ` 重构实现（带 `context.Context` 传播、有界并发、无竞态结果收集、以及完整的 `resp.Body` drain + close 以复用 TCP keep-alive）。" },
-  ];
-
+  // Boot
+  loadSessions();
   updateParamSummary();
-  state.presets = DEFAULT_PRESETS;
   renderPresets(DEFAULT_PRESETS);
+  renderCurrentSession();
+  renderHistoryDrawer();
+  syncActionButton();
   refreshStatus();
   setInterval(refreshStatus, 30000);
 })();
