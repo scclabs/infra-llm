@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Infra-LLM Side-by-Side Comparison Arena Server.
 
-Pure Python 3.12 standard-library server that proxies real-time SSE streaming
-chat completions to both the Base Qwen/Qwen4-35B-A3B InferenceService and the
-Final Infra-LLM v2 InferenceService, plus deterministic code verification
-(code-fence integrity, bash -n, YAML, JSON, Python AST, Go structural checks).
+Pure Python 3.12 standard-library server featuring:
+- Decoupled server-side Resumable Job Store (generation survives mobile screen
+  locks, tab switches, Wi-Fi/5G handoffs, and intermediate HTTP/2 resets).
+- RFC 9112 `Transfer-Encoding: chunked` SSE streaming with 10s keep-alive pings
+  and incremental JSON polling fallback (`GET /api/jobs/<id>?after=<seq>`).
+- Deterministic post-generation code verification (fence closure, bash -n,
+  YAML, Go, Python AST, JSON).
 """
 
 from __future__ import annotations
@@ -19,8 +22,11 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
+import uuid
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -33,12 +39,25 @@ except Exception:  # pragma: no cover
 PORT = int(os.environ.get("PORT", "8080"))
 STATIC_DIR = Path(os.environ.get("STATIC_DIR", str(Path(__file__).resolve().parent / "static")))
 UPSTREAM_TIMEOUT = int(os.environ.get("UPSTREAM_TIMEOUT", "600"))
+MAX_JOBS = 120
+JOB_TTL_SECONDS = 3600
+
+FAVICON_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    b'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    b'<stop offset="0%" stop-color="#0ea5e9"/><stop offset="100%" stop-color="#10b981"/>'
+    b"</linearGradient></defs>"
+    b'<rect width="32" height="32" rx="8" fill="url(#g)"/>'
+    b'<text x="16" y="21.5" text-anchor="middle" fill="#fff" '
+    b'font-family="system-ui,sans-serif" font-size="14" font-weight="800">IL</text>'
+    b"</svg>"
+)
 
 TARGETS: dict[str, dict[str, Any]] = {
     "base": {
         "id": "base",
         "name": "Base Qwen/Qwen4-35B-A3B",
-        "short_name": "Base Qwen4-35B-A3B",
+        "short_name": "Base Qwen4",
         "badge": "Zero-shot · ModelHub v1",
         "api_url": os.environ.get(
             "BASE_API_URL", "http://qwen4-35b-a3b-base.infra-llm.svc.cluster.local:8000"
@@ -96,7 +115,7 @@ PRESETS: list[dict[str, str]] = [
         "id": "roce-pfc",
         "domain": "AI Infra",
         "tag": "ai",
-        "title": "RoCEv2 DCQCN 失效与 PFC 死锁",
+        "title": "RoCEv2 DCQCN 失效与 PFC 死锁排查脚本",
         "prompt": (
             "64 节点 8×H800 RoCEv2 训练集群中，AllReduce 带宽骤降且交换机频繁触发 PFC Deadlock Watchdog。"
             "宿主机监控显示 `np_cnp_sent = 0`、`rp_cnp_handled = 0`，而训练容器配置了 `NCCL_IB_TC=104`、`NCCL_IB_SL=3`。"
@@ -107,7 +126,7 @@ PRESETS: list[dict[str, str]] = [
         "id": "gpu-xid",
         "domain": "AI Infra",
         "tag": "ai",
-        "title": "GPU Xid 63/64/79 掉卡自动隔离",
+        "title": "GPU Xid 63/64/79 掉卡分析与 K8s 自动隔离",
         "prompt": (
             "某 GPU 计算节点 `gpu-node-017` 在训练时异常退出，`dmesg -T` 出现：\n"
             "`NVRM: Xid (PCI:0000:c1:00): 63, Row Remapper: New row remapping pending (DBE)`\n"
@@ -121,7 +140,7 @@ PRESETS: list[dict[str, str]] = [
         "id": "thp-softlockup",
         "domain": "Linux/eBPF",
         "tag": "linux",
-        "title": "THP Order-9 内存碎片与 Soft Lockup",
+        "title": "THP Order-9 内存碎片与 Soft Lockup 调优",
         "prompt": (
             "一台 512 GiB 内存的数据库宿主机仍有 95 GiB 可用内存，但高峰期频繁触发 `watchdog: BUG: soft lockup` 且 `compact_stall` 飙升，`/sys/kernel/mm/transparent_hugepage/defrag` 当前为 `always`。"
             "请解释外部内存碎片导致 Order-9 (2MiB) 分配阻塞的内核机制，并给出一个可通过 `bash -n` 校验的 ` ```bash ` 诊断与在线安全调优脚本（采集 `/proc/buddyinfo`、`/proc/vmstat`，调整 THP defrag 与 `vm.min_free_kbytes`/`vm.compaction_proactiveness`）。"
@@ -131,7 +150,7 @@ PRESETS: list[dict[str, str]] = [
         "id": "k8s-multiattach",
         "domain": "K8s Ops",
         "tag": "k8s",
-        "title": "Pod Terminating 卡死 + PVC Multi-Attach",
+        "title": "Pod Terminating 卡死 + PVC Multi-Attach 恢复",
         "prompt": (
             "Kubernetes 集群中某有状态应用因节点失联发生重建，旧 Pod 一直卡在 `Terminating` 状态，新 Pod 调度到健康节点后持续报错 `Multi-Attach error for volume \"pvc-xxx\" Volume is already exclusively attached to one node and can't be attached to another`。"
             "请给出根因链路、3 条关键排查命令，以及避免脑裂数据损坏的安全恢复步骤（明确说明为何不能盲目 `--force --grace-period=0`）。"
@@ -151,7 +170,7 @@ PRESETS: list[dict[str, str]] = [
         "id": "go-concurrency",
         "domain": "Infra Dev",
         "tag": "dev",
-        "title": "Go 高并发 HTTP 探测器竞态与泄漏重构",
+        "title": "Go 并发 HTTP 探测器竞态与泄漏重构",
         "prompt": (
             "以下 Go 健康检查函数在生产环境出现 goroutine 泄漏、slice data race 以及大量 TIME_WAIT 连接耗尽：\n"
             "```go\n"
@@ -239,7 +258,6 @@ def _probe_target(target_key: str) -> dict[str, Any]:
 
 
 def _check_yaml_fallback(code: str) -> tuple[bool, str]:
-    """Lightweight structural YAML validator when PyYAML is unavailable."""
     lines = code.splitlines()
     non_empty = [ln for ln in lines if ln.strip() and not ln.strip().startswith("#")]
     if not non_empty:
@@ -247,13 +265,11 @@ def _check_yaml_fallback(code: str) -> tuple[bool, str]:
     for i, ln in enumerate(lines, 1):
         if "\t" in ln.split("#", 1)[0]:
             return False, f"tab indent on line {i}"
-    # Verify basic key: value or list structure exists
     has_mapping = any(
         ":" in ln.split("#", 1)[0] or ln.lstrip().startswith("- ") for ln in non_empty
     )
     if not has_mapping:
         return False, "no YAML mappings"
-    # Check quote balance per non-comment line (excluding block scalars)
     in_block = False
     block_indent = 0
     for i, ln in enumerate(lines, 1):
@@ -269,7 +285,6 @@ def _check_yaml_fallback(code: str) -> tuple[bool, str]:
             in_block = True
             block_indent = indent
             continue
-        # Strip inline comment outside quotes
         in_sq = False
         in_dq = False
         esc = False
@@ -300,7 +315,6 @@ def _strip_think(text: str) -> str:
 
 
 def verify_response(raw_text: str) -> dict[str, Any]:
-    """Run deterministic checks on code blocks in the assistant response."""
     content = _strip_think(raw_text)
     fence_lines = re.findall(r"(?m)^[ \t]*```", content)
     fence_count = len(fence_lines)
@@ -423,7 +437,6 @@ def verify_response(raw_text: str) -> dict[str, Any]:
                     except OSError:
                         pass
             else:
-                # Structural brace & func sanity check when gofmt is absent
                 if code.count("{") == code.count("}") and code.count("(") == code.count(")") and "func " in code:
                     ok_count += 1
                 else:
@@ -485,12 +498,204 @@ def verify_response(raw_text: str) -> dict[str, Any]:
     }
 
 
+@dataclass
+class StreamJob:
+    job_id: str
+    target: str
+    created_at: float = field(default_factory=time.time)
+    started_mono: float = field(default_factory=time.monotonic)
+    finished_mono: float | None = None
+    ttft_ms: float | None = None
+    completion_tokens: int = 0
+    finish_reason: str | None = None
+    chunks: list[str] = field(default_factory=list)
+    verify: dict[str, Any] | None = None
+    error: str | None = None
+    done: bool = False
+    cancelled: bool = False
+    cond: threading.Condition = field(default_factory=threading.Condition)
+    _conn: http.client.HTTPConnection | None = None
+
+    def elapsed_s(self) -> float:
+        end = self.finished_mono if self.finished_mono is not None else time.monotonic()
+        return round(max(0.0, end - self.started_mono), 2)
+
+    def cancel(self) -> None:
+        with self.cond:
+            if self.done:
+                return
+            self.cancelled = True
+            self.done = True
+            self.finished_mono = time.monotonic()
+            conn = self._conn
+            self.cond.notify_all()
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+class JobStore:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, StreamJob] = {}
+
+    def _prune_locked(self) -> None:
+        now = time.time()
+        expired = [
+            jid for jid, j in self._jobs.items() if j.done and (now - j.created_at) > JOB_TTL_SECONDS
+        ]
+        for jid in expired:
+            self._jobs.pop(jid, None)
+        while len(self._jobs) >= MAX_JOBS:
+            oldest = min(self._jobs.values(), key=lambda j: j.created_at)
+            self._jobs.pop(oldest.job_id, None)
+
+    def create(
+        self,
+        target: str,
+        messages: list[dict[str, Any]],
+        enable_thinking: bool,
+        max_tokens: int,
+        temperature: float,
+    ) -> StreamJob:
+        job_id = uuid.uuid4().hex[:16]
+        job = StreamJob(job_id=job_id, target=target)
+        with self._lock:
+            self._prune_locked()
+            self._jobs[job_id] = job
+        thread = threading.Thread(
+            target=self._run_job,
+            args=(job, messages, enable_thinking, max_tokens, temperature),
+            daemon=True,
+        )
+        thread.start()
+        return job
+
+    def get(self, job_id: str) -> StreamJob | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def _run_job(
+        self,
+        job: StreamJob,
+        messages: list[dict[str, Any]],
+        enable_thinking: bool,
+        max_tokens: int,
+        temperature: float,
+    ) -> None:
+        cfg = TARGETS[job.target]
+        upstream_payload = {
+            "model": cfg["model"],
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+            "chat_template_kwargs": {"enable_thinking": enable_thinking},
+        }
+        conn = None
+        try:
+            conn, prefix = _make_connection(cfg["api_url"], timeout=UPSTREAM_TIMEOUT)
+            with job.cond:
+                if job.cancelled:
+                    return
+                job._conn = conn
+
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+            }
+            if cfg.get("api_key"):
+                headers["Authorization"] = f"Bearer {cfg['api_key']}"
+            if cfg.get("extra_header") and ":" in cfg["extra_header"]:
+                k, v = cfg["extra_header"].split(":", 1)
+                headers[k.strip()] = v.strip()
+
+            conn.request(
+                "POST",
+                f"{prefix}/v1/chat/completions",
+                body=json.dumps(upstream_payload, ensure_ascii=False).encode("utf-8"),
+                headers=headers,
+            )
+            resp = conn.getresponse()
+            if resp.status != 200:
+                err_body = resp.read().decode("utf-8", errors="replace")[:400]
+                with job.cond:
+                    job.error = f"Upstream HTTP {resp.status}: {err_body}"
+                    job.done = True
+                    job.finished_mono = time.monotonic()
+                    job.cond.notify_all()
+                return
+
+            while True:
+                if job.cancelled:
+                    break
+                raw_line = resp.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                payload_str = line[5:].strip()
+                if payload_str == "[DONE]":
+                    break
+                try:
+                    evt = json.loads(payload_str)
+                except Exception:
+                    continue
+
+                choices = evt.get("choices") or []
+                delta = (choices[0].get("delta") or {}) if choices else {}
+                content = delta.get("content")
+                finish_reason = choices[0].get("finish_reason") if choices else None
+                usage = evt.get("usage") or {}
+                comp_tok = usage.get("completion_tokens")
+
+                with job.cond:
+                    if isinstance(comp_tok, int):
+                        job.completion_tokens = comp_tok
+                    if finish_reason:
+                        job.finish_reason = str(finish_reason)
+                    if isinstance(content, str) and content:
+                        if job.ttft_ms is None:
+                            job.ttft_ms = round((time.monotonic() - job.started_mono) * 1000, 1)
+                        job.chunks.append(content)
+                        job.cond.notify_all()
+
+            with job.cond:
+                full_text = "".join(job.chunks)
+            verify = verify_response(full_text) if full_text else None
+            with job.cond:
+                job.verify = verify
+                job.done = True
+                job.finished_mono = time.monotonic()
+                job.cond.notify_all()
+        except Exception as exc:
+            with job.cond:
+                if not job.cancelled:
+                    job.error = str(exc)
+                job.done = True
+                job.finished_mono = time.monotonic()
+                job.cond.notify_all()
+        finally:
+            with job.cond:
+                job._conn = None
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+JOBS = JobStore()
+
+
 class ArenaHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        # Suppress noisy /healthz access logs
-        if args and isinstance(args[0], str) and "/healthz" in args[0]:
+        if args and isinstance(args[0], str) and ("/healthz" in args[0] or "/favicon.ico" in args[0]):
             return
         super().log_message(fmt, *args)
 
@@ -510,6 +715,32 @@ class ArenaHandler(BaseHTTPRequestHandler):
         data = self.rfile.read(length)
         return json.loads(data.decode("utf-8"))
 
+    def _start_chunked_sse(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+    def _write_chunk(self, payload: bytes) -> None:
+        if not payload:
+            return
+        header = f"{len(payload):x}\r\n".encode("ascii")
+        self.wfile.write(header + payload + b"\r\n")
+        self.wfile.flush()
+
+    def _end_chunked(self) -> None:
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def _write_sse_data(self, obj_or_str: Any) -> None:
+        data_str = obj_or_str if isinstance(obj_or_str, str) else json.dumps(obj_or_str, ensure_ascii=False)
+        self._write_chunk(f"data: {data_str}\n\n".encode("utf-8"))
+
+    def _write_sse_ping(self) -> None:
+        self._write_chunk(b": ping\n\n")
+
     def do_HEAD(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
@@ -528,14 +759,30 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
             return
+        if parsed.path == "/favicon.ico":
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(FAVICON_SVG)))
+            self.end_headers()
+            return
         self.send_error(404, "Not Found")
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/healthz":
             self._send_json({"status": "ok", "ts": int(time.time())})
+            return
+
+        if path == "/favicon.ico":
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(FAVICON_SVG)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(FAVICON_SVG)
             return
 
         if path == "/api/status":
@@ -560,6 +807,43 @@ class ArenaHandler(BaseHTTPRequestHandler):
                     },
                 }
             )
+            return
+
+        # GET /api/jobs/<id>/stream?after=<seq>
+        m_stream = re.fullmatch(r"/api/jobs/([a-f0-9]+)/stream", path)
+        if m_stream:
+            job_id = m_stream.group(1)
+            after = max(0, int((qs.get("after") or ["0"])[0]))
+            self._handle_job_stream(job_id, after)
+            return
+
+        # GET /api/jobs/<id>?after=<seq> (incremental JSON poll fallback)
+        m_poll = re.fullmatch(r"/api/jobs/([a-f0-9]+)", path)
+        if m_poll:
+            job_id = m_poll.group(1)
+            after = max(0, int((qs.get("after") or ["0"])[0]))
+            job = JOBS.get(job_id)
+            if job is None:
+                self._send_json({"error": "Job not found"}, status=404)
+                return
+            with job.cond:
+                delta_chunks = job.chunks[after:]
+                next_seq = len(job.chunks)
+                payload = {
+                    "job_id": job.job_id,
+                    "target": job.target,
+                    "delta": "".join(delta_chunks),
+                    "next_seq": next_seq,
+                    "ttft_ms": job.ttft_ms,
+                    "elapsed_s": job.elapsed_s(),
+                    "completion_tokens": job.completion_tokens,
+                    "finish_reason": job.finish_reason,
+                    "verify": job.verify,
+                    "error": job.error,
+                    "done": job.done,
+                    "cancelled": job.cancelled,
+                }
+            self._send_json(payload)
             return
 
         if path in ("/", "/index.html"):
@@ -591,133 +875,155 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=400)
             return
 
+        if path == "/api/jobs":
+            self._handle_create_job()
+            return
+
+        m_cancel = re.fullmatch(r"/api/jobs/([a-f0-9]+)/cancel", path)
+        if m_cancel:
+            job = JOBS.get(m_cancel.group(1))
+            if job is None:
+                self._send_json({"error": "Job not found"}, status=404)
+                return
+            job.cancel()
+            self._send_json({"status": "cancelled", "job_id": job.job_id})
+            return
+
         if path == "/api/chat/stream":
-            self._handle_chat_stream()
+            self._handle_direct_chat_stream()
             return
 
         self.send_error(404, "Not Found")
 
-    def _write_sse(self, data_str: str) -> None:
-        chunk = f"data: {data_str}\n\n".encode("utf-8")
-        self.wfile.write(chunk)
-        self.wfile.flush()
-
-    def _handle_chat_stream(self) -> None:
+    def _parse_chat_request(self) -> tuple[str, list[dict[str, Any]], bool, int, float] | None:
         try:
             body = self._read_json_body()
         except Exception as exc:
             self._send_json({"error": f"Invalid JSON: {exc}"}, status=400)
-            return
-
+            return None
         target = str(body.get("target", ""))
         if target not in TARGETS:
             self._send_json({"error": f"Unknown target: {target}"}, status=400)
-            return
-
-        cfg = TARGETS[target]
+            return None
         messages = body.get("messages") or []
         if not isinstance(messages, list) or not messages:
             self._send_json({"error": "messages must be a non-empty list"}, status=400)
-            return
-
+            return None
         enable_thinking = bool(body.get("enable_thinking", False))
         max_tokens = max(64, min(int(body.get("max_tokens", 2048)), 4096))
         temperature = max(0.0, min(float(body.get("temperature", 0.2)), 1.5))
+        return target, messages, enable_thinking, max_tokens, temperature
 
-        upstream_payload = {
-            "model": cfg["model"],
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": True,
-            "chat_template_kwargs": {"enable_thinking": enable_thinking},
-        }
-
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache, no-transform")
-        self.send_header("Connection", "close")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-        self.close_connection = True
-
-        conn = None
-        collected_parts: list[str] = []
-        try:
-            conn, prefix = _make_connection(cfg["api_url"], timeout=UPSTREAM_TIMEOUT)
-            headers = {
-                "Content-Type": "application/json",
-                "Accept": "text/event-stream",
-            }
-            if cfg.get("api_key"):
-                headers["Authorization"] = f"Bearer {cfg['api_key']}"
-            if cfg.get("extra_header") and ":" in cfg["extra_header"]:
-                k, v = cfg["extra_header"].split(":", 1)
-                headers[k.strip()] = v.strip()
-
-            conn.request(
-                "POST",
-                f"{prefix}/v1/chat/completions",
-                body=json.dumps(upstream_payload, ensure_ascii=False).encode("utf-8"),
-                headers=headers,
-            )
-            resp = conn.getresponse()
-            if resp.status != 200:
-                err_body = resp.read().decode("utf-8", errors="replace")[:500]
-                self._write_sse(
-                    json.dumps(
-                        {"error": f"Upstream HTTP {resp.status}: {err_body}"},
-                        ensure_ascii=False,
-                    )
-                )
-                self._write_sse("[DONE]")
-                return
-
-            while True:
-                raw_line = resp.readline()
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                if not line.startswith("data:"):
-                    continue
-                payload_str = line[5:].strip()
-                if payload_str == "[DONE]":
-                    break
-                # Accumulate streamed content for automated post-stream verification
-                try:
-                    evt = json.loads(payload_str)
-                    choices = evt.get("choices") or []
-                    if choices:
-                        delta = choices[0].get("delta") or {}
-                        if delta.get("content"):
-                            collected_parts.append(delta["content"])
-                except Exception:
-                    pass
-                self._write_sse(payload_str)
-
-            # Emit automated deterministic verification right before [DONE]
-            full_text = "".join(collected_parts)
-            verify = verify_response(full_text)
-            self._write_sse(json.dumps({"arena_verify": verify}, ensure_ascii=False))
-            self._write_sse("[DONE]")
-
-        except (BrokenPipeError, ConnectionResetError):
-            # Browser cancelled the stream via AbortController
+    def _handle_create_job(self) -> None:
+        parsed = self._parse_chat_request()
+        if parsed is None:
             return
-        except Exception as exc:
-            try:
-                self._write_sse(json.dumps({"error": str(exc)}, ensure_ascii=False))
-                self._write_sse("[DONE]")
-            except Exception:
-                pass
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+        job = JOBS.create(*parsed)
+        self._send_json({"job_id": job.job_id, "target": job.target}, status=201)
+
+    def _stream_job_over_sse(self, job: StreamJob, start_seq: int) -> None:
+        self._start_chunked_sse()
+        seq = start_seq
+        try:
+            while True:
+                with job.cond:
+                    if seq >= len(job.chunks) and not job.done:
+                        job.cond.wait(timeout=10.0)
+                    new_chunks = job.chunks[seq:]
+                    seq = len(job.chunks)
+                    done = job.done
+                    ttft_ms = job.ttft_ms
+                    elapsed_s = job.elapsed_s()
+                    comp_tok = job.completion_tokens
+                    verify = job.verify
+                    err = job.error
+                    cancelled = job.cancelled
+                    finish_reason = job.finish_reason
+
+                if new_chunks:
+                    self._write_sse_data(
+                        {
+                            "seq": seq,
+                            "delta": "".join(new_chunks),
+                            "ttft_ms": ttft_ms,
+                            "elapsed_s": elapsed_s,
+                            "completion_tokens": comp_tok,
+                        }
+                    )
+                elif not done:
+                    self._write_sse_ping()
+
+                if done:
+                    self._write_sse_data(
+                        {
+                            "done": True,
+                            "seq": seq,
+                            "ttft_ms": ttft_ms,
+                            "elapsed_s": elapsed_s,
+                            "completion_tokens": comp_tok,
+                            "finish_reason": finish_reason,
+                            "cancelled": cancelled,
+                            "verify": verify,
+                            "error": err,
+                        }
+                    )
+                    self._write_sse_data("[DONE]")
+                    self._end_chunked()
+                    return
+        except (BrokenPipeError, ConnectionResetError):
+            # Client disconnected (e.g. mobile lock/network switch); job keeps running!
+            self.close_connection = True
+            return
+
+    def _handle_job_stream(self, job_id: str, after: int) -> None:
+        job = JOBS.get(job_id)
+        if job is None:
+            self._send_json({"error": "Job not found"}, status=404)
+            return
+        self._stream_job_over_sse(job, after)
+
+    def _handle_direct_chat_stream(self) -> None:
+        """Backward-compatible single-shot SSE endpoint using chunked transfer."""
+        parsed = self._parse_chat_request()
+        if parsed is None:
+            return
+        job = JOBS.create(*parsed)
+        self._start_chunked_sse()
+        seq = 0
+        try:
+            while True:
+                with job.cond:
+                    if seq >= len(job.chunks) and not job.done:
+                        job.cond.wait(timeout=10.0)
+                    new_chunks = job.chunks[seq:]
+                    seq = len(job.chunks)
+                    done = job.done
+                    comp_tok = job.completion_tokens
+                    verify = job.verify
+                    err = job.error
+
+                if new_chunks:
+                    self._write_sse_data(
+                        {
+                            "choices": [{"index": 0, "delta": {"content": "".join(new_chunks)}}],
+                            "usage": {"completion_tokens": comp_tok},
+                        }
+                    )
+                elif not done:
+                    self._write_sse_ping()
+
+                if done:
+                    if err:
+                        self._write_sse_data({"error": err})
+                    if verify:
+                        self._write_sse_data({"arena_verify": verify})
+                    self._write_sse_data("[DONE]")
+                    self._end_chunked()
+                    return
+        except (BrokenPipeError, ConnectionResetError):
+            job.cancel()
+            self.close_connection = True
+            return
 
 
 def main() -> None:
