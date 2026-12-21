@@ -49,10 +49,14 @@ spec:
               value: "http://qwen4-35b-a3b-base.infra-llm.svc.cluster.local:8000"
             - name: BASE_MODEL_ID
               value: "qwen4-35b-a3b-base"
+            - name: BASE_ENGINE
+              value: "vllm"
             - name: FINAL_API_URL
               value: "http://qwen4-35b-a3b-eval.infra-llm.svc.cluster.local:8000"
             - name: FINAL_MODEL_ID
               value: "infra-llm-qwen4-35b-a3b"
+            - name: FINAL_ENGINE
+              value: "vllm"
             - name: UPSTREAM_TIMEOUT
               value: "850"
             - name: PYTHONUNBUFFERED

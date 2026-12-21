@@ -19,4 +19,6 @@ spec:
   backends:
     - serviceRef:
         name: qwen4-35b-a3b-eval
+      # agentgateway on bz1-dev1 does not enable the GAIE InferencePool extension
+      backendKind: Service
       weight: 100

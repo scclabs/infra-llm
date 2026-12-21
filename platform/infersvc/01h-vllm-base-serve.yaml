@@ -1,0 +1,84 @@
+# Production High-Throughput vLLM TP=4 Serving for Base Qwen/Qwen4-35B-A3B
+# Runs official Day-0 vLLM Qwen4 (`cr.dev1.bz1.paratera.com:7443/infra-llm/vllm-qwen4:v0.1.0`) on
+# 4× RTX 5090 alongside `qwen4-35b-a3b-eval` (Infra-LLM v2) for apples-to-apples fast Arena comparison.
+apiVersion: infer.scclabs.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: qwen4-35b-a3b-base
+  namespace: infra-llm
+spec:
+  displayName: Base Qwen/Qwen4-35B-A3B (vLLM TP=4, ModelHub v1)
+  poolMode: DedicatedTenant
+  queueName: ondemand
+  rollout:
+    strategy: RollingUpdate
+    maxSurge: 0
+    maxUnavailable: 1
+  engine:
+    type: vllm
+    image: cr.dev1.bz1.paratera.com:7443/infra-llm/vllm-qwen4:v0.1.0@sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae
+    servingPort: 8000
+    command:
+      - vllm
+      - serve
+    args:
+      - /models
+      - --served-model-name=qwen4-35b-a3b-base
+      - --host=0.0.0.0
+      - --port=8000
+      - --tensor-parallel-size=4
+      - --dtype=bfloat16
+      - --max-model-len=32768
+      - --gpu-memory-utilization=0.88
+      - --enable-prefix-caching
+      - --language-model-only
+      - --trust-remote-code
+      - --reasoning-parser=qwen4
+      - --engram-config={"cpu_offload":true}
+    env:
+      - name: NVIDIA_DISABLE_REQUIRE
+        value: "true"
+      - name: HF_HUB_OFFLINE
+        value: "1"
+      - name: TRANSFORMERS_OFFLINE
+        value: "1"
+      - name: PYTORCH_CUDA_ALLOC_CONF
+        value: "expandable_segments:True"
+      - name: NCCL_IB_DISABLE
+        value: "1"
+      - name: TOKENIZERS_PARALLELISM
+        value: "false"
+    probes:
+      startup:
+        enabled: true
+        path: /health
+        initialDelaySeconds: 20
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 60
+      readiness:
+        enabled: true
+        path: /health
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 6
+      liveness:
+        enabled: true
+        path: /health
+        initialDelaySeconds: 30
+        periodSeconds: 30
+        timeoutSeconds: 10
+        failureThreshold: 6
+  modelRef:
+    name: qwen4-35b-a3b
+    version: v1
+  topology:
+    mode: SingleNode
+    replicas: 1
+    tensorParallelSize: 4
+    resourcesPerWorker:
+      cpu: "32"
+      memory: 320Gi
+      gpus: 4
+      gpuModel: NVIDIA-GeForce-RTX-5090
