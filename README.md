@@ -76,11 +76,11 @@ Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`mo
 
 Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelHub `v1`) and **Final `Infra-LLM v2`** (4× RTX 5090, PVC merged checkpoint) are deployed simultaneously on `bz1-dev1` alongside an interactive side-by-side comparison Web Arena ([`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
 
-| Service | URL (`agentgateway` HTTPS) | `InferenceService` / Backend |
+| Service | URL (`agentgateway` HTTPS, `*.dev1.bz1.paratera.com` TLS) | `InferenceService` / Backend |
 | --- | --- | --- |
-| **Side-by-Side Comparison Arena (Web UI)** | `https://arena.infra-llm.dev1.bz1.paratera.com:2233` | `Deployment/infra-llm-arena` + `HTTPRoute/infra-llm-arena` |
-| **Final `Infra-LLM v2` OpenAI API** | `https://qwen4.infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b`) | `InferenceService/qwen4-35b-a3b-eval` ([`01e-swift-rlvr-v2-eval.yaml`](platform/infersvc/01e-swift-rlvr-v2-eval.yaml)) |
-| **Base `Qwen/Qwen4-35B-A3B` OpenAI API** | `https://qwen4-base.infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b-base`) | `InferenceService/qwen4-35b-a3b-base` ([`01f-swift-base-serve.yaml`](platform/infersvc/01f-swift-base-serve.yaml)) |
+| **Side-by-Side Comparison Arena (Web UI)** | `https://infra-llm-arena.dev1.bz1.paratera.com:2233` | `Deployment/infra-llm-arena` + `HTTPRoute/infra-llm-arena` |
+| **Final `Infra-LLM v2` OpenAI API** | `https://infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b`) | `InferenceService/qwen4-35b-a3b-eval` ([`01e-swift-rlvr-v2-eval.yaml`](platform/infersvc/01e-swift-rlvr-v2-eval.yaml)) |
+| **Base `Qwen/Qwen4-35B-A3B` OpenAI API** | `https://infra-llm-base.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b-base`) | `InferenceService/qwen4-35b-a3b-base` ([`01f-swift-base-serve.yaml`](platform/infersvc/01f-swift-base-serve.yaml)) |
 
 ## Roadmap
 

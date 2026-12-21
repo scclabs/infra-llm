@@ -131,7 +131,7 @@ spec:
       namespace: gateway-system
       sectionName: https
   hostnames:
-    - arena.infra-llm.dev1.bz1.paratera.com
+    - infra-llm-arena.dev1.bz1.paratera.com
   rules:
     - matches:
         - path:

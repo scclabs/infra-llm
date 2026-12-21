@@ -14,7 +14,7 @@ spec:
     namespace: gateway-system
     name: shared
   hostnames:
-    - qwen4-base.infra-llm.dev1.bz1.paratera.com
+    - infra-llm-base.dev1.bz1.paratera.com
   backends:
     - serviceRef:
         name: qwen4-35b-a3b-base

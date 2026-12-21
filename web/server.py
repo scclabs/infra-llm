@@ -510,6 +510,26 @@ class ArenaHandler(BaseHTTPRequestHandler):
         data = self.rfile.read(length)
         return json.loads(data.decode("utf-8"))
 
+    def do_HEAD(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/", "/index.html"):
+            index_file = STATIC_DIR / "index.html"
+            if not index_file.is_file():
+                self.send_error(404, "index.html not found")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(index_file.stat().st_size))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+        if parsed.path == "/healthz":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            return
+        self.send_error(404, "Not Found")
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path

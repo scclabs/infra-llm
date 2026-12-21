@@ -4,7 +4,7 @@ Zero-dependency Python 3.12 + HTML/JS side-by-side web UI that streams responses
 
 ## Live Cluster Deployment (`bz1-dev1`)
 
-- **Web Arena URL**: `https://arena.infra-llm.dev1.bz1.paratera.com:2233`
+- **Web Arena URL**: `https://infra-llm-arena.dev1.bz1.paratera.com:2233`
 - **Manifest**: [`platform/web/arena.yaml`](../platform/web/arena.yaml)
 - **Deploy / Hot-Update**:
 
@@ -15,9 +15,9 @@ make deploy-arena
 ## Local Development
 
 ```bash
-BASE_API_URL=https://qwen4-base.infra-llm.dev1.bz1.paratera.com:2233 \
+BASE_API_URL=https://infra-llm-base.dev1.bz1.paratera.com:2233 \
 BASE_EXTRA_HEADER="x-infersvc-model: infra-llm/qwen4-35b-a3b-base" \
-FINAL_API_URL=https://qwen4.infra-llm.dev1.bz1.paratera.com:2233 \
+FINAL_API_URL=https://infra-llm.dev1.bz1.paratera.com:2233 \
 FINAL_EXTRA_HEADER="x-infersvc-model: infra-llm/qwen4-35b-a3b" \
 python3 web/server.py
 ```
