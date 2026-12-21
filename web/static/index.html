@@ -671,6 +671,29 @@
   }
   .v-badge.pass { background: var(--accent-soft); color: var(--accent); }
   .v-badge.fail { background: var(--err-soft); color: var(--err); }
+  .v-badge.warn { background: rgba(245, 158, 11, 0.14); color: #d97706; }
+  [data-theme="dark"] .v-badge.warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+  .continue-btn {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.12);
+    color: #b45309;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.15s ease;
+  }
+  .continue-btn:hover { background: rgba(245, 158, 11, 0.22); }
+  [data-theme="dark"] .continue-btn {
+    border-color: rgba(251, 191, 36, 0.45);
+    background: rgba(245, 158, 11, 0.16);
+    color: #fcd34d;
+  }
+  [data-theme="dark"] .continue-btn:hover { background: rgba(245, 158, 11, 0.28); }
 
   .delta-bar {
     padding: 8px 14px;
@@ -910,9 +933,10 @@
         <div class="set-row">
           <span>Max Tokens</span>
           <select id="sel-max-tokens">
-            <option value="1024">1024</option>
-            <option value="2048" selected>2048</option>
-            <option value="3072">3072</option>
+            <option value="4096">4096 · 简洁</option>
+            <option value="8192">8192 · 标准</option>
+            <option value="16384" selected>16384 · 推荐</option>
+            <option value="24576">24576 · 极限长文</option>
           </select>
         </div>
         <div class="set-row">
@@ -939,7 +963,7 @@
             <button type="button" class="mini-chip" id="btn-think">深度思考</button>
             <button type="button" class="mini-chip" id="btn-settings">⚙ 参数</button>
           </div>
-          <span class="param-summary mono" id="param-summary">双模型 · 2048 tok · T=0.2</span>
+          <span class="param-summary mono" id="param-summary">双模型 · 16384 tok · T=0.2</span>
         </div>
       </div>
     </div>
@@ -1145,27 +1169,28 @@
   function saveSessions(immediate = false) {
     const persist = () => {
       state.saveTimer = null;
-      try {
-        const trimmed = state.sessions
-          .filter((s) => s.turns && s.turns.length > 0)
-          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-          .slice(0, MAX_SAVED_SESSIONS);
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({ currentSessionId: state.currentSessionId, sessions: trimmed })
-        );
-      } catch (_) {
-        // localStorage quota exceeded; drop oldest session and retry once
+      const trimmed = state.sessions
+        .filter((s) => s.turns && s.turns.length > 0)
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        .slice(0, MAX_SAVED_SESSIONS);
+      while (trimmed.length > 0) {
         try {
-          if (state.sessions.length > 1) {
-            state.sessions.pop();
-            localStorage.setItem(
-              STORAGE_KEY,
-              JSON.stringify({ currentSessionId: state.currentSessionId, sessions: state.sessions })
-            );
+          localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({ currentSessionId: state.currentSessionId, sessions: trimmed })
+          );
+          return;
+        } catch (_) {
+          // localStorage quota exceeded; drop oldest session (keep current if possible)
+          const dropIdx = trimmed.length - 1;
+          if (trimmed.length > 1 && trimmed[dropIdx].id === state.currentSessionId) {
+            trimmed.splice(dropIdx - 1, 1);
+          } else {
+            trimmed.pop();
           }
-        } catch (_) {}
+        }
       }
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
     };
     if (immediate) {
       if (state.saveTimer) clearTimeout(state.saveTimer);
@@ -1455,6 +1480,8 @@
         stateEl.textContent = "已停止";
       } else if (resp.error) {
         stateEl.innerHTML = '<span style="color:var(--err);">失败</span>';
+      } else if (resp.finishReason === "length") {
+        stateEl.innerHTML = '<span style="color:#d97706;">⚠</span> 达上限';
       } else {
         stateEl.innerHTML = '<span style="color:var(--accent);">●</span> 完成';
       }
@@ -1524,18 +1551,30 @@
     statsEl.innerHTML = parts.map((p) => `<span>${p}</span>`).join("");
 
     const vEl = $(`verify-${turnId}-${key}`);
-    if (resp.verify && resp.verify.checks && resp.verify.checks.length > 0) {
-      vEl.innerHTML = resp.verify.checks
-        .map(
-          (c) =>
-            `<span class="v-badge ${c.passed ? "pass" : "fail"}" title="${escapeHtml(c.detail || "")}">${
-              c.passed ? "✓" : "✗"
-            } ${escapeHtml(c.label)}</span>`
-        )
-        .join("");
-    } else {
-      vEl.innerHTML = "";
+    const badges = [];
+    const truncated = Boolean(
+      resp.done &&
+      !resp.cancelled &&
+      !resp.error &&
+      (resp.finishReason === "length" || (resp.verify && resp.verify.fences_closed === false))
+    );
+    if (truncated) {
+      const warnLabel = resp.finishReason === "length" ? "⚠ 达长度上限" : "⚠ 输出不完整";
+      badges.push(
+        `<span class="v-badge warn" title="输出被截断，可点击右侧按钮无缝续写剩余内容">${warnLabel}</span>` +
+        `<button type="button" class="continue-btn" data-turn-id="${escapeHtml(turnId)}" data-key="${escapeHtml(key)}">↻ 继续生成</button>`
+      );
     }
+    if (resp.verify && resp.verify.checks && resp.verify.checks.length > 0) {
+      resp.verify.checks.forEach((c) => {
+        badges.push(
+          `<span class="v-badge ${c.passed ? "pass" : "fail"}" title="${escapeHtml(c.detail || "")}">${
+            c.passed ? "✓" : "✗"
+          } ${escapeHtml(c.label)}</span>`
+        );
+      });
+    }
+    vEl.innerHTML = badges.join("");
   }
 
   function updateTurnDelta(turn) {
@@ -1617,12 +1656,42 @@
     renderHistoryDrawer();
   }
 
-  async function attachToJob(sess, turn, key, resp) {
+  function appendContinuationChunk(baseText, contText) {
+    if (!baseText) return contText;
+    if (!contText) return baseText;
+    // If truncated inside an unclosed <think> block, close it cleanly before appending answer continuation
+    let prefix = baseText;
+    if (prefix.includes("<think>") && !prefix.includes("</think>")) {
+      prefix += "</think>\n";
+    }
+    const fences = prefix.match(/^[ \t]*```/gm);
+    const insideFence = Boolean(fences && fences.length % 2 === 1);
+    let cleaned = contText;
+    if (insideFence) {
+      cleaned = cleaned.replace(/^\s*```[a-zA-Z0-9_+-]*[ \t]*\n/, "");
+    }
+    // Deduplicate small boundary overlap if model echoes the last line/fragment before continuing
+    const maxOverlap = Math.min(80, prefix.length, cleaned.length);
+    for (let len = maxOverlap; len >= 8; len--) {
+      if (prefix.endsWith(cleaned.slice(0, len))) {
+        cleaned = cleaned.slice(len);
+        break;
+      }
+    }
+    return prefix + cleaned;
+  }
+
+  async function attachToJob(sess, turn, key, resp, contBase = null) {
     const ctrlKey = `${sess.id}:${turn.id}:${key}`;
     const entry = { jobId: resp.jobId, abort: new AbortController(), reader: null, userStopped: false };
     state.activeControllers.set(ctrlKey, entry);
     syncActionButton();
     renderHistoryDrawer();
+
+    const baseText = contBase ? contBase.text : "";
+    const baseTokens = contBase ? contBase.tokens : 0;
+    const baseElapsed = contBase ? contBase.elapsed : 0;
+    let contBuffer = "";
 
     let renderTimer = null;
     const scheduleUI = (immediate = false) => {
@@ -1643,10 +1712,20 @@
       if (typeof nextSeq !== "number" || nextSeq <= (resp.seq || 0)) return;
       // Strict idempotent sequence guard: never append duplicate chunks!
       if (delta && typeof fromSeq === "number" && fromSeq === (resp.seq || 0)) {
-        resp.rawText = (resp.rawText || "") + delta;
+        if (contBase) {
+          contBuffer += delta;
+          resp.rawText = appendContinuationChunk(baseText, contBuffer);
+        } else {
+          resp.rawText = (resp.rawText || "") + delta;
+        }
         resp.seq = nextSeq;
       } else if (delta && (resp.seq || 0) === 0 && fromSeq === 0) {
-        resp.rawText = delta;
+        if (contBase) {
+          contBuffer = delta;
+          resp.rawText = appendContinuationChunk(baseText, contBuffer);
+        } else {
+          resp.rawText = delta;
+        }
         resp.seq = nextSeq;
       } else if (nextSeq > (resp.seq || 0) && !delta) {
         resp.seq = nextSeq;
@@ -1710,18 +1789,19 @@
                 let evt;
                 try { evt = JSON.parse(payload); } catch (_) { continue; }
 
-                if (typeof evt.ttft_ms === "number") resp.ttftMs = evt.ttft_ms;
-                if (typeof evt.elapsed_s === "number") resp.elapsedS = evt.elapsed_s;
-                if (typeof evt.completion_tokens === "number") resp.completionTokens = evt.completion_tokens;
+                if (typeof evt.ttft_ms === "number" && !contBase) resp.ttftMs = evt.ttft_ms;
+                if (typeof evt.elapsed_s === "number") resp.elapsedS = baseElapsed + evt.elapsed_s;
+                if (typeof evt.completion_tokens === "number") resp.completionTokens = baseTokens + evt.completion_tokens;
 
                 if (evt.delta) {
                   applyDelta(evt.from_seq, evt.seq, evt.delta);
-                  resp._statusText = "生成中";
+                  resp._statusText = contBase ? "续写中" : "生成中";
                   scheduleUI(false);
                   saveSessions(false);
                 }
                 if (evt.done) {
                   resp.done = true;
+                  resp.finishReason = evt.finish_reason || null;
                   resp.verify = evt.verify || null;
                   resp.error = evt.error || null;
                   resp.cancelled = Boolean(evt.cancelled);
@@ -1760,17 +1840,18 @@
             }
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
-            if (typeof data.ttft_ms === "number") resp.ttftMs = data.ttft_ms;
-            if (typeof data.elapsed_s === "number") resp.elapsedS = data.elapsed_s;
-            if (typeof data.completion_tokens === "number") resp.completionTokens = data.completion_tokens;
+            if (typeof data.ttft_ms === "number" && !contBase) resp.ttftMs = data.ttft_ms;
+            if (typeof data.elapsed_s === "number") resp.elapsedS = baseElapsed + data.elapsed_s;
+            if (typeof data.completion_tokens === "number") resp.completionTokens = baseTokens + data.completion_tokens;
             if (data.delta) {
               applyDelta(data.from_seq, data.next_seq, data.delta);
-              resp._statusText = "生成中";
+              resp._statusText = contBase ? "续写中" : "生成中";
               scheduleUI(false);
               saveSessions(false);
             }
             if (data.done) {
               resp.done = true;
+              resp.finishReason = data.finish_reason || null;
               resp.verify = data.verify || null;
               resp.error = data.error || null;
               resp.cancelled = Boolean(data.cancelled);
@@ -1790,6 +1871,17 @@
         resp.done = true;
         resp.cancelled = true;
       }
+      // After seamless continuation, re-verify the full combined answer on the server
+      if (contBase && resp.done && !resp.error && resp.rawText) {
+        try {
+          const vRes = await fetch("/api/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: resp.rawText }),
+          });
+          if (vRes.ok) resp.verify = await vRes.json();
+        } catch (_) {}
+      }
       sess.updatedAt = Date.now();
       scheduleUI(true);
       if (state.currentSessionId === sess.id) updateTurnDelta(turn);
@@ -1799,18 +1891,87 @@
     }
   }
 
-  function buildMessagesFor(sess, key, newPrompt) {
+  function buildMessagesFor(sess, key, newPrompt, stopBeforeTurnId = null) {
     const msgs = [{ role: "system", content: state.systemPrompt }];
-    (sess.turns || []).forEach((t) => {
+    for (const t of (sess.turns || [])) {
+      if (stopBeforeTurnId && t.id === stopBeforeTurnId) break;
       const r = t.responses && t.responses[key];
       if (r && r.done && !r.error && !r.cancelled && r.rawText) {
         msgs.push({ role: "user", content: t.prompt });
         const { answer } = splitThink(r.rawText);
         msgs.push({ role: "assistant", content: answer || r.rawText });
       }
-    });
+    }
     msgs.push({ role: "user", content: newPrompt });
     return msgs;
+  }
+
+  async function continueCard(turnId, key) {
+    const sess = getCurrentSession();
+    if (!sess) return;
+    const turn = (sess.turns || []).find((t) => t.id === turnId);
+    if (!turn || !turn.responses || !turn.responses[key]) return;
+    const ctrlKey = `${sess.id}:${turn.id}:${key}`;
+    if (state.activeControllers.has(ctrlKey)) return;
+
+    const resp = turn.responses[key];
+    const prevRaw = resp.rawText || "";
+    const { answer: prevAnswer } = splitThink(prevRaw);
+    const contBase = {
+      text: prevRaw,
+      tokens: resp.completionTokens || 0,
+      elapsed: resp.elapsedS || 0,
+    };
+
+    const msgs = buildMessagesFor(sess, key, turn.prompt, turn.id);
+    msgs.push({ role: "assistant", content: prevAnswer || prevRaw });
+    msgs.push({
+      role: "user",
+      content:
+        "你上一条回复因长度限制在末尾截断。请直接从截断处无缝续写剩余内容，不要重复已输出文字；如果截断在代码块中间，请直接继续补全代码并闭合 ```。",
+    });
+
+    const maxTokens = Math.max(parseInt($("sel-max-tokens").value, 10) || 16384, 8192);
+    const temperature = (turn.opts && typeof turn.opts.temperature === "number")
+      ? turn.opts.temperature
+      : parseFloat($("sel-temp").value);
+
+    resp.done = false;
+    resp.cancelled = false;
+    resp.error = null;
+    resp.finishReason = null;
+    resp.seq = 0;
+    resp._statusText = "续写中";
+    updateCardUI(turn.id, key, resp, true);
+    saveSessions(true);
+
+    try {
+      const createRes = await fetch("/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target: key,
+          messages: msgs,
+          enable_thinking: false,
+          max_tokens: maxTokens,
+          temperature,
+        }),
+      });
+      if (!createRes.ok) throw new Error(`续写任务失败 HTTP ${createRes.status}`);
+      const { job_id: jobId } = await createRes.json();
+      resp.jobId = jobId;
+      saveSessions(true);
+      await attachToJob(sess, turn, key, resp, contBase);
+    } catch (err) {
+      resp.done = true;
+      resp.error = err.message || String(err);
+      if (state.currentSessionId === sess.id) {
+        updateCardUI(turn.id, key, resp, true);
+        updateTurnDelta(turn);
+      }
+      saveSessions(true);
+      syncActionButton();
+    }
   }
 
   async function sendPrompt() {
@@ -1859,6 +2020,7 @@
         ttftMs: null,
         elapsedS: 0,
         completionTokens: 0,
+        finishReason: null,
         verify: null,
         error: null,
         done: false,
@@ -1957,10 +2119,23 @@
   $("btn-close-drawer").addEventListener("click", closeDrawer);
   $("drawer-backdrop").addEventListener("click", closeDrawer);
 
+  let preThinkMaxTokens = null;
   $("btn-think").addEventListener("click", () => {
     state.enableThinking = !state.enableThinking;
     $("btn-think").classList.toggle("active", state.enableThinking);
     $("btn-think").textContent = state.enableThinking ? "🧠 深度思考 ON" : "深度思考";
+    const sel = $("sel-max-tokens");
+    if (state.enableThinking) {
+      if (parseInt(sel.value, 10) < 16384) {
+        preThinkMaxTokens = sel.value;
+        sel.value = "16384";
+        updateParamSummary();
+      }
+    } else if (preThinkMaxTokens !== null && sel.value === "16384") {
+      sel.value = preThinkMaxTokens;
+      preThinkMaxTokens = null;
+      updateParamSummary();
+    }
   });
   $("btn-settings").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1970,6 +2145,11 @@
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#settings-popover") && !e.target.closest("#btn-settings")) {
       $("settings-popover").classList.remove("open");
+    }
+    const contBtn = e.target.closest(".continue-btn");
+    if (contBtn) {
+      continueCard(contBtn.dataset.turnId, contBtn.dataset.key);
+      return;
     }
     const copyBtn = e.target.closest(".copy-btn");
     if (copyBtn) {

@@ -44,6 +44,9 @@ except Exception:  # pragma: no cover
 PORT = int(os.environ.get("PORT", "8080"))
 STATIC_DIR = Path(os.environ.get("STATIC_DIR", str(Path(__file__).resolve().parent / "static")))
 UPSTREAM_TIMEOUT = int(os.environ.get("UPSTREAM_TIMEOUT", "600"))
+MODEL_MAX_LEN = int(os.environ.get("MODEL_MAX_LEN", "32768"))
+DEFAULT_MAX_TOKENS = int(os.environ.get("DEFAULT_MAX_TOKENS", "16384"))
+MAX_OUTPUT_TOKENS = int(os.environ.get("MAX_OUTPUT_TOKENS", "24576"))
 MAX_JOBS = 200
 JOB_TTL_SECONDS = 7200
 
@@ -327,18 +330,20 @@ def _strip_think(text: str) -> str:
 
 def verify_response(raw_text: str) -> dict[str, Any]:
     content = _strip_think(raw_text)
-    fence_lines = re.findall(r"(?m)^[ \t]*```", content)
-    fence_count = len(fence_lines)
+    fence_matches = list(re.finditer(r"(?m)^[ \t]*```([a-zA-Z0-9_+-]*)[ \t]*$", content))
+    fence_count = len(fence_matches)
     fences_closed = (fence_count % 2 == 0)
+    unclosed_lang = fence_matches[-1].group(1).strip().lower() if not fences_closed else ""
 
     checks: list[dict[str, Any]] = []
     if fence_count > 0:
+        unclosed_desc = f"未闭合 {unclosed_lang} 代码块" if unclosed_lang else f"未闭合 ({fence_count} 个围栏)"
         checks.append(
             {
                 "kind": "fences",
                 "label": "代码块完整" if fences_closed else "代码块截断",
                 "passed": fences_closed,
-                "detail": f"{fence_count // 2} 个代码块" if fences_closed else f"未闭合 ({fence_count} 个围栏)",
+                "detail": f"{fence_count // 2} 个代码块" if fences_closed else unclosed_desc,
             }
         )
 
@@ -385,13 +390,14 @@ def verify_response(raw_text: str) -> dict[str, Any]:
                     os.unlink(path)
                 except OSError:
                     pass
-        passed = ok_count == len(bash_blocks) and fences_closed
+        bash_truncated = (not fences_closed) and (unclosed_lang in ("bash", "sh", "shell"))
+        passed = ok_count == len(bash_blocks) and not bash_truncated
         checks.append(
             {
                 "kind": "bash",
                 "label": f"bash -n ({ok_count}/{len(bash_blocks)})",
                 "passed": passed,
-                "detail": "语法校验通过" if passed else (err_msg or "存在截断或语法错误"),
+                "detail": "语法校验通过" if passed else (err_msg or "末尾 bash 代码块截断"),
             }
         )
 
@@ -414,13 +420,14 @@ def verify_response(raw_text: str) -> dict[str, Any]:
                     ok_count += 1
                 elif not err_msg:
                     err_msg = reason
-        passed = ok_count == len(yaml_blocks) and fences_closed
+        yaml_truncated = (not fences_closed) and (unclosed_lang in ("yaml", "yml"))
+        passed = ok_count == len(yaml_blocks) and not yaml_truncated
         checks.append(
             {
                 "kind": "yaml",
                 "label": f"YAML ({ok_count}/{len(yaml_blocks)})",
                 "passed": passed,
-                "detail": "解析校验通过" if passed else (err_msg or "YAML 语法异常"),
+                "detail": "解析校验通过" if passed else (err_msg or "末尾 YAML 代码块截断"),
             }
         )
 
@@ -452,13 +459,14 @@ def verify_response(raw_text: str) -> dict[str, Any]:
                     ok_count += 1
                 else:
                     err_msg = err_msg or "unbalanced braces or missing func"
-        passed = ok_count == len(go_blocks) and fences_closed
+        go_truncated = (not fences_closed) and (unclosed_lang in ("go", "golang"))
+        passed = ok_count == len(go_blocks) and not go_truncated
         checks.append(
             {
                 "kind": "go",
                 "label": f"{'gofmt' if gofmt_bin else 'Go'} ({ok_count}/{len(go_blocks)})",
                 "passed": passed,
-                "detail": "语法校验通过" if passed else (err_msg or "Go 语法异常"),
+                "detail": "语法校验通过" if passed else (err_msg or "末尾 Go 代码块截断"),
             }
         )
 
@@ -471,13 +479,14 @@ def verify_response(raw_text: str) -> dict[str, Any]:
                 ok_count += 1
             except SyntaxError as exc:
                 err_msg = err_msg or f"line {exc.lineno}: {exc.msg}"
-        passed = ok_count == len(py_blocks) and fences_closed
+        py_truncated = (not fences_closed) and (unclosed_lang in ("python", "py"))
+        passed = ok_count == len(py_blocks) and not py_truncated
         checks.append(
             {
                 "kind": "python",
                 "label": f"Python AST ({ok_count}/{len(py_blocks)})",
                 "passed": passed,
-                "detail": "AST 校验通过" if passed else (err_msg or "语法异常"),
+                "detail": "AST 校验通过" if passed else (err_msg or "末尾 Python 代码块截断"),
             }
         )
 
@@ -490,13 +499,14 @@ def verify_response(raw_text: str) -> dict[str, Any]:
                 ok_count += 1
             except Exception as exc:
                 err_msg = err_msg or str(exc)[:100]
-        passed = ok_count == len(json_blocks) and fences_closed
+        json_truncated = (not fences_closed) and (unclosed_lang == "json")
+        passed = ok_count == len(json_blocks) and not json_truncated
         checks.append(
             {
                 "kind": "json",
                 "label": f"JSON ({ok_count}/{len(json_blocks)})",
                 "passed": passed,
-                "detail": "JSON 校验通过" if passed else (err_msg or "JSON 语法异常"),
+                "detail": "JSON 校验通过" if passed else (err_msg or "末尾 JSON 代码块截断"),
             }
         )
 
@@ -509,10 +519,27 @@ def verify_response(raw_text: str) -> dict[str, Any]:
     }
 
 
+def _estimate_prompt_tokens(messages: list[dict[str, Any]]) -> int:
+    total = 128
+    for msg in messages:
+        content = str(msg.get("content") or "")
+        non_ascii = sum(1 for ch in content if ord(ch) > 127)
+        ascii_cnt = len(content) - non_ascii
+        total += int(non_ascii * 1.1 + ascii_cnt * 0.38) + 16
+    return total
+
+
+def _clamp_max_tokens(messages: list[dict[str, Any]], requested: int) -> int:
+    est_prompt = _estimate_prompt_tokens(messages)
+    headroom = max(256, MODEL_MAX_LEN - est_prompt - 128)
+    return max(64, min(requested, MAX_OUTPUT_TOKENS, headroom))
+
+
 @dataclass
 class StreamJob:
     job_id: str
     target: str
+    effective_max_tokens: int = DEFAULT_MAX_TOKENS
     created_at: float = field(default_factory=time.time)
     started_mono: float = field(default_factory=time.monotonic)
     finished_mono: float | None = None
@@ -577,13 +604,14 @@ class JobStore:
         temperature: float,
     ) -> StreamJob:
         job_id = uuid.uuid4().hex[:16]
-        job = StreamJob(job_id=job_id, target=target)
+        eff_max = _clamp_max_tokens(messages, max_tokens)
+        job = StreamJob(job_id=job_id, target=target, effective_max_tokens=eff_max)
         with self._lock:
             self._prune_locked()
             self._jobs[job_id] = job
         thread = threading.Thread(
             target=self._run_job,
-            args=(job, messages, enable_thinking, max_tokens, temperature),
+            args=(job, messages, enable_thinking, eff_max, temperature),
             daemon=True,
         )
         thread.start()
@@ -632,21 +660,45 @@ class JobStore:
                 k, v = cfg["extra_header"].split(":", 1)
                 headers[k.strip()] = v.strip()
 
-            conn.request(
-                "POST",
-                f"{prefix}/v1/chat/completions",
-                body=json.dumps(upstream_payload, ensure_ascii=False).encode("utf-8"),
-                headers=headers,
-            )
-            resp = conn.getresponse()
-            if resp.status != 200:
-                err_body = resp.read().decode("utf-8", errors="replace")[:400]
+            resp = None
+            for attempt in range(2):
+                conn.request(
+                    "POST",
+                    f"{prefix}/v1/chat/completions",
+                    body=json.dumps(upstream_payload, ensure_ascii=False).encode("utf-8"),
+                    headers=headers,
+                )
+                resp = conn.getresponse()
+                if resp.status == 200:
+                    break
+                err_body = resp.read().decode("utf-8", errors="replace")[:500]
+                # Auto-fit max_tokens if prompt was longer than estimated
+                m_ctx = re.search(
+                    r"maximum context length is (\d+).*?(?:requested|have) (\d+) input tokens",
+                    err_body,
+                    flags=re.IGNORECASE | re.DOTALL,
+                )
+                if attempt == 0 and resp.status == 400 and m_ctx:
+                    ctx_max = int(m_ctx.group(1))
+                    in_toks = int(m_ctx.group(2))
+                    safe_max = max(256, ctx_max - in_toks - 32)
+                    if safe_max < int(upstream_payload["max_tokens"]):
+                        upstream_payload["max_tokens"] = safe_max
+                        job.effective_max_tokens = safe_max
+                        conn.close()
+                        conn, prefix = _make_connection(cfg["api_url"], timeout=UPSTREAM_TIMEOUT)
+                        with job.cond:
+                            if job.cancelled:
+                                return
+                            job._conn = conn
+                        continue
                 with job.cond:
-                    job.error = f"Upstream HTTP {resp.status}: {err_body}"
+                    job.error = f"Upstream HTTP {resp.status}: {err_body[:400]}"
                     job.done = True
                     job.finished_mono = time.monotonic()
                     job.cond.notify_all()
                 return
+            assert resp is not None
 
             while True:
                 if job.cancelled:
@@ -890,6 +942,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
                     "ttft_ms": job.ttft_ms,
                     "elapsed_s": job.elapsed_s(),
                     "completion_tokens": job.completion_tokens,
+                    "effective_max_tokens": job.effective_max_tokens,
                     "finish_reason": job.finish_reason,
                     "verify": job.verify,
                     "error": job.error,
@@ -968,7 +1021,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "messages must be a non-empty list"}, status=400)
             return None
         enable_thinking = bool(body.get("enable_thinking", False))
-        max_tokens = max(64, min(int(body.get("max_tokens", 2048)), 4096))
+        max_tokens = max(64, min(int(body.get("max_tokens", DEFAULT_MAX_TOKENS)), MAX_OUTPUT_TOKENS))
         temperature = max(0.0, min(float(body.get("temperature", 0.2)), 1.5))
         return target, messages, enable_thinking, max_tokens, temperature
 
@@ -977,7 +1030,14 @@ class ArenaHandler(BaseHTTPRequestHandler):
         if parsed is None:
             return
         job = JOBS.create(*parsed)
-        self._send_json({"job_id": job.job_id, "target": job.target}, status=201)
+        self._send_json(
+            {
+                "job_id": job.job_id,
+                "target": job.target,
+                "effective_max_tokens": job.effective_max_tokens,
+            },
+            status=201,
+        )
 
     def _stream_job_over_sse(self, job: StreamJob, start_seq: int) -> None:
         self._start_chunked_sse()
@@ -1027,6 +1087,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
                         "ttft_ms": ttft_ms,
                         "elapsed_s": elapsed_s,
                         "completion_tokens": comp_tok,
+                        "effective_max_tokens": job.effective_max_tokens,
                         "finish_reason": finish_reason,
                         "cancelled": cancelled,
                         "verify": verify,
