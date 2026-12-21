@@ -47,6 +47,7 @@ UPSTREAM_TIMEOUT = int(os.environ.get("UPSTREAM_TIMEOUT", "600"))
 MODEL_MAX_LEN = int(os.environ.get("MODEL_MAX_LEN", "32768"))
 DEFAULT_MAX_TOKENS = int(os.environ.get("DEFAULT_MAX_TOKENS", "16384"))
 MAX_OUTPUT_TOKENS = int(os.environ.get("MAX_OUTPUT_TOKENS", "24576"))
+DEFAULT_THINKING_BUDGET = int(os.environ.get("DEFAULT_THINKING_BUDGET", "4096"))
 MAX_JOBS = 200
 JOB_TTL_SECONDS = 7200
 
@@ -540,11 +541,13 @@ class StreamJob:
     job_id: str
     target: str
     effective_max_tokens: int = DEFAULT_MAX_TOKENS
+    effective_thinking_budget: int | None = None
     created_at: float = field(default_factory=time.time)
     started_mono: float = field(default_factory=time.monotonic)
     finished_mono: float | None = None
     ttft_ms: float | None = None
     completion_tokens: int = 0
+    reasoning_tokens: int = 0
     finish_reason: str | None = None
     chunks: list[str] = field(default_factory=list)
     verify: dict[str, Any] | None = None
@@ -602,16 +605,26 @@ class JobStore:
         enable_thinking: bool,
         max_tokens: int,
         temperature: float,
+        thinking_budget: int | None = None,
     ) -> StreamJob:
         job_id = uuid.uuid4().hex[:16]
         eff_max = _clamp_max_tokens(messages, max_tokens)
-        job = StreamJob(job_id=job_id, target=target, effective_max_tokens=eff_max)
+        eff_budget: int | None = None
+        if enable_thinking and thinking_budget and thinking_budget > 0:
+            # Strictly reserve at least 50% of effective_max_tokens for the final answer
+            eff_budget = min(thinking_budget, max(512, int(eff_max * 0.5)))
+        job = StreamJob(
+            job_id=job_id,
+            target=target,
+            effective_max_tokens=eff_max,
+            effective_thinking_budget=eff_budget,
+        )
         with self._lock:
             self._prune_locked()
             self._jobs[job_id] = job
         thread = threading.Thread(
             target=self._run_job,
-            args=(job, messages, enable_thinking, eff_max, temperature),
+            args=(job, messages, enable_thinking, eff_max, temperature, eff_budget),
             daemon=True,
         )
         thread.start()
@@ -628,6 +641,7 @@ class JobStore:
         enable_thinking: bool,
         max_tokens: int,
         temperature: float,
+        thinking_budget: int | None = None,
     ) -> None:
         cfg = TARGETS[job.target]
         upstream_payload: dict[str, Any] = {
@@ -640,6 +654,13 @@ class JobStore:
         }
         if cfg.get("engine") == "vllm":
             upstream_payload["stream_options"] = {"include_usage": True}
+            if enable_thinking:
+                # Qwen4 reasoning sampling parameters prevent circular self-doubt loops
+                upstream_payload["top_p"] = 0.95
+                upstream_payload["top_k"] = 20
+                upstream_payload["presence_penalty"] = 0.5
+                if thinking_budget and thinking_budget > 0:
+                    upstream_payload["thinking_token_budget"] = thinking_budget
 
         conn = None
         in_reasoning_field = False
@@ -685,6 +706,13 @@ class JobStore:
                     if safe_max < int(upstream_payload["max_tokens"]):
                         upstream_payload["max_tokens"] = safe_max
                         job.effective_max_tokens = safe_max
+                        if "thinking_token_budget" in upstream_payload:
+                            clamped_tb = min(
+                                int(upstream_payload["thinking_token_budget"]),
+                                max(512, int(safe_max * 0.5)),
+                            )
+                            upstream_payload["thinking_token_budget"] = clamped_tb
+                            job.effective_thinking_budget = clamped_tb
                         conn.close()
                         conn, prefix = _make_connection(cfg["api_url"], timeout=UPSTREAM_TIMEOUT)
                         with job.cond:
@@ -724,6 +752,8 @@ class JobStore:
                 finish_reason = choices[0].get("finish_reason") if choices else None
                 usage = evt.get("usage") or {}
                 comp_tok = usage.get("completion_tokens")
+                comp_details = usage.get("completion_tokens_details") or {}
+                reas_tok = comp_details.get("reasoning_tokens")
 
                 emit_text = ""
                 if isinstance(reasoning, str) and reasoning:
@@ -740,6 +770,8 @@ class JobStore:
                 with job.cond:
                     if isinstance(comp_tok, int):
                         job.completion_tokens = comp_tok
+                    if isinstance(reas_tok, int):
+                        job.reasoning_tokens = reas_tok
                     if finish_reason:
                         job.finish_reason = str(finish_reason)
                     if emit_text:
@@ -748,7 +780,7 @@ class JobStore:
                         job.chunks.append(emit_text)
                         job.cond.notify_all()
 
-            if in_reasoning_field:
+            if in_reasoning_field and job.finish_reason != "length":
                 with job.cond:
                     job.chunks.append("</think>\n")
                     job.cond.notify_all()
@@ -876,6 +908,15 @@ class ArenaHandler(BaseHTTPRequestHandler):
             self._send_json({"status": "ok", "ts": int(time.time())})
             return
 
+        if path.startswith("/apple-touch-icon"):
+            try:
+                self.send_response(204)
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
+            return
+
         if path == "/favicon.ico":
             try:
                 self.send_response(200)
@@ -942,7 +983,9 @@ class ArenaHandler(BaseHTTPRequestHandler):
                     "ttft_ms": job.ttft_ms,
                     "elapsed_s": job.elapsed_s(),
                     "completion_tokens": job.completion_tokens,
+                    "reasoning_tokens": job.reasoning_tokens,
                     "effective_max_tokens": job.effective_max_tokens,
+                    "effective_thinking_budget": job.effective_thinking_budget,
                     "finish_reason": job.finish_reason,
                     "verify": job.verify,
                     "error": job.error,
@@ -1006,7 +1049,9 @@ class ArenaHandler(BaseHTTPRequestHandler):
 
         self.send_error(404, "Not Found")
 
-    def _parse_chat_request(self) -> tuple[str, list[dict[str, Any]], bool, int, float] | None:
+    def _parse_chat_request(
+        self,
+    ) -> tuple[str, list[dict[str, Any]], bool, int, float, int | None] | None:
         try:
             body = self._read_json_body()
         except Exception as exc:
@@ -1023,7 +1068,14 @@ class ArenaHandler(BaseHTTPRequestHandler):
         enable_thinking = bool(body.get("enable_thinking", False))
         max_tokens = max(64, min(int(body.get("max_tokens", DEFAULT_MAX_TOKENS)), MAX_OUTPUT_TOKENS))
         temperature = max(0.0, min(float(body.get("temperature", 0.2)), 1.5))
-        return target, messages, enable_thinking, max_tokens, temperature
+        thinking_budget: int | None = None
+        if enable_thinking:
+            raw_tb = body.get("thinking_budget", DEFAULT_THINKING_BUDGET)
+            if raw_tb is not None:
+                tb_val = int(raw_tb)
+                if tb_val > 0:
+                    thinking_budget = max(512, min(tb_val, 16384))
+        return target, messages, enable_thinking, max_tokens, temperature, thinking_budget
 
     def _handle_create_job(self) -> None:
         parsed = self._parse_chat_request()
@@ -1035,6 +1087,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 "job_id": job.job_id,
                 "target": job.target,
                 "effective_max_tokens": job.effective_max_tokens,
+                "effective_thinking_budget": job.effective_thinking_budget,
             },
             status=201,
         )
@@ -1056,6 +1109,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 ttft_ms = job.ttft_ms
                 elapsed_s = job.elapsed_s()
                 comp_tok = job.completion_tokens
+                reas_tok = job.reasoning_tokens
                 verify = job.verify
                 err = job.error
                 cancelled = job.cancelled
@@ -1070,6 +1124,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
                         "ttft_ms": ttft_ms,
                         "elapsed_s": elapsed_s,
                         "completion_tokens": comp_tok,
+                        "reasoning_tokens": reas_tok,
                     }
                 )
                 if not ok:
@@ -1087,7 +1142,9 @@ class ArenaHandler(BaseHTTPRequestHandler):
                         "ttft_ms": ttft_ms,
                         "elapsed_s": elapsed_s,
                         "completion_tokens": comp_tok,
+                        "reasoning_tokens": reas_tok,
                         "effective_max_tokens": job.effective_max_tokens,
+                        "effective_thinking_budget": job.effective_thinking_budget,
                         "finish_reason": finish_reason,
                         "cancelled": cancelled,
                         "verify": verify,
