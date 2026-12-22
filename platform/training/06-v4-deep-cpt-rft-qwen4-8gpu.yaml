@@ -23,7 +23,7 @@ spec:
   description: "Infra-LLM v4 (8x RTX 5090): Deep Parametric CPT (r=256, 3 ep) + Active-Reading Dual-Mode RFT (r=96, 3 ep)"
   image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
   podAnnotations:
-    modelhub.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
+    modeldock.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
     datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v6","mountPath":"/datasets/infra-cot-sft"}]'
   volumes:
     - name: checkpoints

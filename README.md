@@ -10,7 +10,7 @@
 
 | Artifact | Hugging Face Repo | Size | Description |
 | --- | --- | :---: | --- |
-| **Full Merged BF16 Weights (`v4.0` Champion)** | [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B) | `104.2 GiB` (17 shards) | Standalone zero-RAG parametric champion (`91.42%` across 100 tasks, `82/82 = 100%` exec pass); Day-0 `vLLM TP=4` ready (`~215 tok/s` on 4× RTX 5090; `v2.0` archived on tag `v2.0`) |
+| **Full Merged BF16 Weights (`v4.0` Champion)** | [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B) | `105.8 GiB` (33 shards) | Standalone zero-RAG parametric champion (`91.42%` across 100 tasks, `82/82 = 100%` exec pass); Day-0 `vLLM TP=4` ready (`~215 tok/s` on 4× RTX 5090; `v2.0` archived on tag `v2.0`) |
 | **Standalone Combined LoRA (`v2.0` Archive)** | [`scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA) | `631 MB` (`r=96, alpha=192`) | Compact v2 LoRA adapter on top of `Qwen/Qwen4-35B-A3B` |
 
 ## Mission

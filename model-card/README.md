@@ -33,7 +33,7 @@ tags:
 
 Built specifically for standalone open-source deployment with **zero external RAG dependency**, **Infra-LLM v4** achieves **`91.42%` across 100 held-out production tasks** (`InfraBench v1 95.30%`, `InfraBench v2 Extra-40 86.05%`, `InfraBench-HPC 20 94.40%`), **`82/82 (100.0%)` perfect deterministic executable code pass rate**, and **3.8× lower latency** than Base (`9.42s` vs `35.70s` on `vLLM TP=4`).
 
-- **Hugging Face (Full Merged BF16 `v4.0`, ~104.2 GiB, 17 shards)**: [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B) (`main` / tag `v4.0`; `v2.0` archived on tag `v2.0`)
+- **Hugging Face (Full Merged BF16 `v4.0`, ~105.8 GiB, canonical 33 shards)**: [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B) (`main` / tag `v4.0`; `v2.0` archived on tag `v2.0`)
 - **Code, Training Recipes, Verifiers, Platform Manifests & 100-Task Eval Traces**: [https://github.com/scclabs/infra-llm](https://github.com/scclabs/infra-llm)
 - **License**: Apache License 2.0
 - **Architecture**: `Qwen4MoeForConditionalGeneration` (BF16 merged weights including 20.5B PLE/Engram embedding table, `1,435` weight keys, `128` ngram keys)
