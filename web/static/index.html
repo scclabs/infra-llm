@@ -875,10 +875,10 @@
       </button>
       <div class="logo">IL</div>
       <span class="brand-name">Infra-LLM</span>
-      <button type="button" class="status-group" id="btn-status-modal" title="查看模型健康与 InfraBench v1 基准">
+      <button type="button" class="status-group" id="btn-status-modal" title="查看模型健康与 InfraBench 100 题纯权重零 RAG 基准">
         <span class="st-item"><span class="dot" id="dot-base"></span>Base</span>
-        <span class="st-item"><span class="dot" id="dot-final"></span>v3</span>
-        <span class="hide-sm" style="color:var(--accent);font-weight:600;">88.6%</span>
+        <span class="st-item"><span class="dot" id="dot-final"></span>v4</span>
+        <span class="hide-sm" style="color:var(--accent);font-weight:600;">91.4%</span>
       </button>
     </div>
     <div class="nav-actions">
@@ -904,38 +904,38 @@
   <div class="modal-backdrop" id="bench-modal">
     <div class="modal" role="dialog" aria-label="模型状态与评测基准">
       <div class="modal-head">
-        <h3>InfraBench 80 题全量基准 & 线上服务</h3>
+        <h3>InfraBench 100 题零 RAG 纯权重基准 & 线上服务</h3>
         <button type="button" class="icon-btn square" id="btn-close-modal">✕</button>
       </div>
       <div class="bench-kpis">
         <div class="bench-kpi">
-          <div class="bench-kpi-l">v3 (80 题 / +RAG)</div>
-          <div class="bench-kpi-v">88.4% / 92.6%</div>
-          <div class="bench-kpi-s">Base 75.6% (+12.8 / +17.0)</div>
+          <div class="bench-kpi-l">v4 100 题纯权重 (零 RAG)</div>
+          <div class="bench-kpi-v">91.42%</div>
+          <div class="bench-kpi-s">Base 76.44% (+14.98) · v3 89.49%</div>
         </div>
         <div class="bench-kpi">
           <div class="bench-kpi-l">代码可执行通过率</div>
-          <div class="bench-kpi-v">95.5% / 98.5%</div>
-          <div class="bench-kpi-s">63/66 · RAG 65/66 (Base 62.1%)</div>
+          <div class="bench-kpi-v">100.0%</div>
+          <div class="bench-kpi-s">82/82 全通过 (Base 51/82 = 62.2%)</div>
         </div>
         <div class="bench-kpi">
-          <div class="bench-kpi-l">InfraBench v1 + RAG</div>
-          <div class="bench-kpi-v">96.5%</div>
-          <div class="bench-kpi-s">Carbon 97.2% (仅差 0.7)</div>
+          <div class="bench-kpi-l">InfraBench v1 / HPC-20</div>
+          <div class="bench-kpi-v">95.3% / 94.4%</div>
+          <div class="bench-kpi-s">零 RAG 逼近 Carbon 97.2%</div>
         </div>
       </div>
       <table class="bench-table">
         <thead>
-          <tr><th>评测集 / 领域</th><th>Base</th><th>v3 裸权重</th><th>v3 + RAG</th></tr>
+          <tr><th>评测集 / 领域 (纯权重零 RAG)</th><th>Base</th><th>v3 裸权重</th><th>v4 冠军权重</th></tr>
         </thead>
         <tbody>
-          <tr><td>InfraBench v1 (40 题)</td><td>76.8%</td><td>94.0%</td><td class="pos">96.5%</td></tr>
-          <tr><td>InfraBench v2 Extra-40 (10 域)</td><td>74.4%</td><td>82.8%</td><td class="pos">88.7%</td></tr>
-          <tr><td>80 题综合均分</td><td>75.6%</td><td>88.4%</td><td class="pos">92.6%</td></tr>
-          <tr><td>v1 · Infra Dev (Go / IaC)</td><td>74.0%</td><td>100.0%</td><td class="pos">100.0%</td></tr>
-          <tr><td>v1 · Linux / Storage / eBPF</td><td>78.8%</td><td>96.4%</td><td class="pos">98.8%</td></tr>
-          <tr><td>v2 · Inference / Linux / GPU / Storage</td><td>68.4%</td><td>88.3%</td><td class="pos">96.3%</td></tr>
-          <tr><td>平均单题延迟 (vLLM TP=4)</td><td>35.7s</td><td>14.4s</td><td class="pos">10.2s (3.5×)</td></tr>
+          <tr><td>InfraBench v1 (40 题)</td><td>76.8%</td><td>94.0%</td><td class="pos">95.3% (32/32)</td></tr>
+          <tr><td>InfraBench v2 Extra-40 (10 域)</td><td>74.4%</td><td>82.8%</td><td class="pos">86.1% (34/34)</td></tr>
+          <tr><td>InfraBench-HPC 20 (Slurm/IB/Lustre)</td><td>79.8%</td><td>93.8%</td><td class="pos">94.4% (16/16)</td></tr>
+          <tr><td><strong>100 题纯权重总均分</strong></td><td>76.4%</td><td>89.5%</td><td class="pos"><strong>91.42% (82/82)</strong></td></tr>
+          <tr><td>v1 · Go/IaC &amp; K8s 运维调度</td><td>77.2%</td><td>96.2%</td><td class="pos">98.4% (Go 100%)</td></tr>
+          <tr><td>HPC · Slurm 控制面 &amp; 性能基准</td><td>82.0%</td><td>96.4%</td><td class="pos">97.6%</td></tr>
+          <tr><td>平均单题延迟 (vLLM TP=4)</td><td>35.7s</td><td>14.4s</td><td class="pos">9.4s (3.8×)</td></tr>
         </tbody>
       </table>
       <div id="modal-live-status" style="font-size:12px;color:var(--fg-muted);display:flex;flex-direction:column;gap:4px;"></div>
@@ -944,9 +944,9 @@
 
   <main>
     <section class="welcome" id="welcome">
-      <div class="welcome-badge">Qwen4-35B-A3B · 10 领域 CPT+RFT · Hybrid BM25 RAG (3,419 块)</div>
-      <h1>Base vs Infra-LLM v3</h1>
-      <p>覆盖 Linux、K8s、网络/RDMA、GPFS/3FS/Ceph 存储、AI 平台调度、GPU 运维、训练/推理、Agent 沙箱与 HPC 十领域。支持独立或同时开启 <strong>📚 知识库</strong>（本地 RAG）与 <strong>🌐 联网搜索</strong>（公开文档 / GitHub / 社区实时检索）。</p>
+      <div class="welcome-badge">Qwen4-35B-A3B · 零 RAG 纯参数化 · 100 题 91.42% · 82/82 代码全通过</div>
+      <h1>Base vs Infra-LLM v4</h1>
+      <p>全量参数化内化 Linux、K8s、Cilium/RDMA、Lustre/GPFS/Ceph/3FS、AI 调度、GPU 运维、训练/推理、Agent 沙箱与超算 <strong>HPC（Slurm / InfiniBand / OpenMPI 5 / UCX / Pyxis / Spack）</strong>知识，开箱即用无需 RAG；同时保留可选 <strong>🌐 联网搜索</strong> 应对最新 Release/CVE 查询。</p>
       <div class="preset-grid" id="preset-grid"></div>
     </section>
 
@@ -960,7 +960,7 @@
           <span>对比模式</span>
           <select id="sel-mode">
             <option value="both" selected>双模型同时对比</option>
-            <option value="final">仅 Infra-LLM v3</option>
+            <option value="final">仅 Infra-LLM v4</option>
             <option value="base">仅 Base Qwen4</option>
           </select>
         </div>
@@ -998,7 +998,7 @@
           <textarea
             id="prompt-input"
             rows="1"
-            placeholder="输入 Linux / K8s / 存储 / RDMA / AI Infra / Agent / HPC 问题，同时对比 Base 与 v3…"
+            placeholder="输入 Linux / K8s / 存储 / RDMA / AI Infra / Agent / HPC (Slurm/IB/Lustre) 问题，对比 Base 与 v4…"
           ></textarea>
           <button type="button" class="send-btn" id="btn-action" title="发送对比">↑</button>
         </div>
@@ -1424,7 +1424,7 @@
       tabBar.innerHTML = `
         <div class="seg-control">
           <button type="button" class="seg-btn active" data-key="final">
-            Infra-LLM v3 <span class="seg-mini" id="seg-mini-${turn.id}-final">…</span>
+            Infra-LLM v4 <span class="seg-mini" id="seg-mini-${turn.id}-final">…</span>
           </button>
           <button type="button" class="seg-btn" data-key="base">
             Base Qwen4 <span class="seg-mini" id="seg-mini-${turn.id}-base">…</span>
@@ -1475,8 +1475,8 @@
         <div class="card-head">
           <div class="card-id">
             <span class="model-dot ${k}"></span>
-            <span class="card-title">${isFinal ? "Infra-LLM v3" : "Base Qwen4-35B"}</span>
-            <span class="score-tag ${k}">${isFinal ? "94.0% · RAG 96.5%" : "76.8%"}</span>
+            <span class="card-title">${isFinal ? "Infra-LLM v4" : "Base Qwen4-35B"}</span>
+            <span class="score-tag ${k}">${isFinal ? "91.4% 零RAG · 82/82" : "76.4%"}</span>
           </div>
           <span class="state-chip" id="state-${turn.id}-${k}"></span>
         </div>
@@ -1678,8 +1678,8 @@
     const fOk = f.verify && f.verify.checks.length > 0 ? (f.verify.all_passed ? "✓ 通过" : "✗ 失败") : "—";
     slot.innerHTML = `
       <div class="delta-bar">
-        <span>字数：Base <strong>${baseAns.length}</strong> vs v3 <strong>${finalAns.length}</strong> (${pctStr})</span>
-        <span>代码校验：Base <strong>${bOk}</strong> · v3 <strong style="color:var(--accent);">${fOk}</strong></span>
+        <span>字数：Base <strong>${baseAns.length}</strong> vs v4 <strong>${finalAns.length}</strong> (${pctStr})</span>
+        <span>代码校验：Base <strong>${bOk}</strong> · v4 <strong style="color:var(--accent);">${fOk}</strong></span>
       </div>
     `;
   }
@@ -2235,7 +2235,7 @@
   }
 
   function updateParamSummary() {
-    const modeMap = { both: "双模型", final: "仅 v3", base: "仅 Base" };
+    const modeMap = { both: "双模型", final: "仅 v4", base: "仅 Base" };
     const mode = modeMap[$("sel-mode").value] || "双模型";
     const maxTok = $("sel-max-tokens").value;
     const tb = parseInt($("sel-think-budget").value, 10);

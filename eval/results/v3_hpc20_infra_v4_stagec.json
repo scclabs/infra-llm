@@ -1,0 +1,715 @@
+{
+  "model": "infra-llm-qwen4-35b-a3b",
+  "benchmark": "eval/benchmarks/infrabench_v3_hpc20.jsonl",
+  "num_tasks": 20,
+  "overall_score": 94.4,
+  "domain_scores": {
+    "hpc-fabric-mpi": 91.2,
+    "hpc-perf-conv": 97.6,
+    "hpc-slurm": 97.6,
+    "hpc-storage": 91.2
+  },
+  "avg_latency_s": 9.27,
+  "results": [
+    {
+      "id": "ib3-hpc-001",
+      "domain": "hpc-slurm",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains StateSaveLocation HA shared FS mount options (noac/lookupcache=none, sync, hard) preventing stale state",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes Slurm backfill SchedulerParameters (bf_continue, bf_window, bf_max_job_user/bf_max_job_test, bf_resolution)",
+          "passed": true
+        },
+        {
+          "criterion": "Implements ParseSdiag extracting ServerThreadCount, BackfillLastCycleUS, and BackfillQueueLen in package slurmha",
+          "passed": true
+        },
+        {
+          "criterion": "Implements ProbeStateSaveLock using syscall.Flock and file Sync() to measure StateSaveLocation lock/fsync latency",
+          "passed": true
+        },
+        {
+          "criterion": "Implements EvaluateControllerHA parsing scontrol ping primary/backup controller status and saturation thresholds",
+          "passed": true
+        }
+      ],
+      "latency_s": 12.25,
+      "reasoning_chars": 0,
+      "content_chars": 6733,
+      "response": "### 1. `StateSaveLocation` NFS Mount Requirements & Active/Standby Consistency\n\nWhen `slurmctld` runs in Active/Standby HA mode sharing `StateSaveLocation` over NFS, the NFS client mount **must** disable stale attribute/lookup caching and enforce synchronous writes:\n\n```bash\n# /etc/fstab entry for shared StateSaveLocation\nnfs-ctrl:/srv/slurm/spool  /srv/slurm/spool  nfs  rw,hard,sync,noac,lookupcache=none,_netdev  0 0\n```\n\n- **`noac` (or `lookupcache=none` + `actimeo=0`)**: Without `noac`, the NFS client caches directory entries and file attributes locally for up to 3 seconds (default `ac` mode). When `ctrl-a` crashes and `ctrl-b` promotes, `ctrl-b` may read stale cached directory listings or miss newly written job state files (`job.*.state`), causing lost job records or duplicate job ID allocation.\n- **`sync`**: Ensures `slurmctld` state updates (`job_state`, `step_state`, `node_state`) are flushed to the NFS server before returning, preventing state corruption if the active controller crashes mid-write.\n- **`hard`**: Prevents silent I/O errors from corrupting `slurmctld` state files during transient NFS server hiccups.\n\n### 2. `slurm.conf` Backfill & RPC Throttling Tuning\n\nThe `sdiag` symptoms (`Backfilling stats` `Last cycle` = `28,000,000 us`, `Server thread count` = `256`) indicate the backfill scheduler is scanning too many jobs per cycle and saturating `slurmctld` RPC threads. Tune `SchedulerParameters` and `max_rpc_cnt` in `slurm.conf`:\n\n```ini\n# slurm.conf - Backfill & RPC tuning for 256-node cluster\nSchedulerType=sched/backfill\nSchedulerParameters=bf_continue,bf_window=3600,bf_resolution=60,bf_max_job_user=200,bf_max_job_test=500,defer=30\nMaxJobCount=50000\nMaxArraySize=10000\nMaxRPCCount=2000\n```\n\n- **`bf_continue`**: Allows backfill to continue scanning after finding a placement, improving utilization without blocking the main scheduler.\n- **`bf_window=3600`**: Limits backfill lookahead to 1 hour, preventing unbounded scans over thousands of queued jobs.\n- **`bf_resolution=60`**: Rounds backfill start times to 60-second boundaries, reducing per-job evaluation overhead.\n- **`bf_max_job_user=200`**: Caps the number of jobs evaluated per user per backfill cycle, preventing a single user's 8,000-job array from monopolizing backfill.\n- **`bf_max_job_test=500`**: Limits total jobs tested per backfill cycle.\n- **`defer=30`**: Defers backfill evaluation by 30 seconds after job submission, batching rapid-fire `sbatch` calls.\n- **`MaxRPCCount=2000`**: Raises the RPC thread ceiling above the default `256` to handle burst `squeue`/`sbatch` storms without thread exhaustion.\n\n### 3. Go Diagnostic Package (`slurmha`)\n\n```go\npackage slurmha\n\nimport (\n\t\"bufio\"\n\t\"fmt\"\n\t\"os\"\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"strings\"\n\t\"syscall\"\n\t\"time\"\n)\n\n// SdiagMetrics holds parsed fields from `sdiag` output.\ntype SdiagMetrics struct {\n\tServerThreadCount   int\n\tBackfillLastCycleUS int64\n\tBackfillQueueLen    int\n}\n\n// ParseSdiag extracts ServerThreadCount, BackfillLastCycleUS, and BackfillQueueLen from sdiag text.\nfunc ParseSdiag(raw string) (SdiagMetrics, error) {\n\tvar m SdiagMetrics\n\tscanner := bufio.NewScanner(strings.NewReader(raw))\n\tfor scanner.Scan() {\n\t\tline := strings.TrimSpace(scanner.Text())\n\t\tif strings.Contains(line, \"Server thread count\") {\n\t\t\tparts := strings.Fields(line)\n\t\t\tif len(parts) >= 4 {\n\t\t\t\tv, err := strconv.Atoi(parts[len(parts)-1])\n\t\t\t\tif err == nil {\n\t\t\t\t\tm.ServerThreadCount = v\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\tif strings.Contains(line, \"Backfilling stats\") && strings.Contains(line, \"Last cycle\") {\n\t\t\tidx := strings.Index(line, \"Last cycle\")\n\t\t\tif idx >= 0 {\n\t\t\t\trest := strings.TrimSpace(line[idx+len(\"Last cycle\"):])\n\t\t\t\tfields := strings.Fields(rest)\n\t\t\t\tif len(fields) >= 2 && fields[1] == \"us\" {\n\t\t\t\t\tv, err := strconv.ParseInt(fields[0], 10, 64)\n\t\t\t\t\tif err == nil {\n\t\t\t\t\t\tm.BackfillLastCycleUS = v\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\tif strings.Contains(line, \"Backfilling stats\") && strings.Contains(line, \"Last queue length\") {\n\t\t\tidx := strings.Index(line, \"Last queue length\")\n\t\t\tif idx >= 0 {\n\t\t\t\trest := strings.TrimSpace(line[idx+len(\"Last queue length\"):])\n\t\t\t\tfields := strings.Fields(rest)\n\t\t\t\tif len(fields) >= 1 {\n\t\t\t\t\tv, err := strconv.Atoi(fields[0])\n\t\t\t\t\tif err == nil {\n\t\t\t\t\t\tm.BackfillQueueLen = v\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\tif err := scanner.Err(); err != nil {\n\t\treturn m, fmt.Errorf(\"scanning sdiag output: %w\", err)\n\t}\n\treturn m, nil\n}\n\n// ProbeStateSaveLock acquires an exclusive flock on a probe file inside StateSaveLocation,\n// writes and syncs, then measures total latency.\nfunc ProbeStateSaveLock(dir string, timeout time.Duration) (time.Duration, error) {\n\tstart := time.Now()\n\tprobePath := filepath.Join(dir, \".slurmha_lock_probe\")\n\tf, err := os.OpenFile(probePath, os.O_CREATE|os.O_RDWR, 0600)\n\tif err != nil {\n\t\treturn 0, fmt.Errorf(\"opening probe file %s: %w\", probePath, err)\n\t}\n\tdefer f.Close()\n\n\tdeadline := time.Now().Add(timeout)\n\tfor {\n\t\terr = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)\n\t\tif err == nil {\n\t\t\tbreak\n\t\t}\n\t\tif time.Now().After(deadline) {\n\t\t\treturn 0, fmt.Errorf(\"flock on %s timed out after %v: %w\", probePath, timeout, err)\n\t\t}\n\t\ttime.Sleep(50 * time.Millisecond)\n\t}\n\tdefer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)\n\n\tif _, err := f.WriteString(fmt.Sprintf(\"probe %d\\n\", time.Now().UnixNano())); err != nil {\n\t\treturn 0, fmt.Errorf(\"writing probe file: %w\", err)\n\t}\n\tif err := f.Sync(); err != nil {\n\t\treturn 0, fmt.Errorf(\"syncing probe file: %w\", err)\n\t}\n\treturn time.Since(start), nil\n}\n\n// HealthReport summarizes controller HA and StateSaveLocation health.\ntype HealthReport struct {\n\tPrimaryUP     bool\n\tBackupUP      bool\n\tBackfillSaturated bool\n\tLockLatencyMS float64\n\tHealthy       bool\n\tReasons       []string\n}\n\n// EvaluateControllerHA checks scontrol ping output, sdiag backfill saturation, and lock latency.\nfunc EvaluateControllerHA(pingOut string, m SdiagMetrics, lockLatency time.Duration) HealthReport {\n\tr := HealthReport{\n\t\tPrimaryUP:     strings.Contains(pingOut, \"ctrl-a\") && strings.Contains(pingOut, \"UP\"),\n\t\tBackupUP:      strings.Contains(pingOut, \"ctrl-b\") && strings.Contains(pingOut, \"UP\"),\n\t\tLockLatencyMS: float64(lockLatency.Microseconds()) / 1000.0,\n\t}\n\tif m.BackfillLastCycleUS > 5_000_000 {\n\t\tr.BackfillSaturated = true\n\t\tr.Reasons = append(r.Reasons, fmt.Sprintf(\"backfill cycle saturated: %d us\", m.BackfillLastCycleUS))\n\t}\n\tif m.ServerThreadCount >= 256 {\n\t\tr.Reasons = append(r.Reasons, fmt.Sprintf(\"server thread count at ceiling: %d\", m.ServerThreadCount))\n\t}\n\tif r.LockLatencyMS > 100.0 {\n\t\tr.Reasons = append(r.Reasons, fmt.Sprintf(\"StateSaveLocation lock latency high: %.1f ms\", r.LockLatencyMS))\n\t}\n\tr.Healthy = len(r.Reasons) == 0 && r.PrimaryUP && r.BackupUP\n\treturn r\n}\n```"
+    },
+    {
+      "id": "ib3-hpc-002",
+      "domain": "hpc-slurm",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Configures CgroupPlugin=cgroup/v2 and systemd Delegate=yes for slurmd.service on unified Cgroup v2",
+          "passed": true
+        },
+        {
+          "criterion": "Enables ConstrainDevices=yes, ConstrainCores=yes, ConstrainRAMSpace=yes (and EnableControllers=yes) in cgroup.conf",
+          "passed": true
+        },
+        {
+          "criterion": "Configures SelectType=select/cons_tres with DefCpuPerGPU and --gpu-bind=closest for NUMA affinity",
+          "passed": true
+        },
+        {
+          "criterion": "Handles NVML GPU/MIG detection (AutoDetect=nvml, MultipleFiles/Type=1g.10gb, Cores= affinity) in gres.conf",
+          "passed": true
+        },
+        {
+          "criterion": "Audits /sys/fs/cgroup/cgroup.controllers, systemd Delegate, and scontrol show node in bash script",
+          "passed": true
+        }
+      ],
+      "latency_s": 12.72,
+      "reasoning_chars": 0,
+      "content_chars": 5039,
+      "response": "# Cgroup v2 + `select/cons_tres` + MIG/NUMA 亲和深度排障与配置生成\n\n## 一、三大故障根因深度剖析\n\n### 1. Cgroup v2 下 `slurmd` 必须配合 systemd `Delegate=yes` 与 `cgroup.conf` 全量控制器启用\n\n在 Cgroup v1 时代，`slurmd` 可以直接在 `/sys/fs/cgroup/cpu,cpuacct/` 等独立子系统目录下创建子 cgroup 并写入 `cpuset.cpus`、`memory.limit_in_bytes`。但 **Cgroup v2 采用统一层级（Unified Hierarchy）**，所有控制器（`cpu`、`cpuset`、`memory`、`pids`、`io`、`devices`）共享同一棵目录树，且控制器必须通过父级 `cgroup.subtree_control` 逐级启用。\n\n当 `slurmd` 运行在 systemd 管理的 `slurmd.service` 下时，systemd 默认会在 `slurmd.service` 的 cgroup 下创建完整的控制器层级，但 **不会将子 cgroup 的控制权委托给 `slurmd` 进程**。因此 `slurmd` 无法在自己的 cgroup 下创建 `job_12345` 子目录并启用 `cpuset`/`memory`/`pids` 控制器，直接报 `cgroup/v2: failed to enable controllers`。\n\n**修复链路**：\n- 在 `slurmd.service` 的 `[Service]` 段添加 `Delegate=yes`，让 systemd 将 `slurmd.service` 对应 cgroup 的 `cgroup.subtree_control` 控制权委托给 `slurmd`；\n- 在 `cgroup.conf` 中设置 `CgroupPlugin=cgroup/v2`（而非已废弃的 `cgroup/v1`）、`EnableControllers=yes`（让 `slurmd` 自动向 `cgroup.subtree_control` 写入 `+cpu +cpuset +memory +pids +io`）、`ConstrainDevices=yes`（启用 `devices` 控制器限制 GPU 设备访问）、`ConstrainCores=yes`（启用 `cpuset` 控制器绑定 CPU 核）、`ConstrainRAMSpace=yes`（启用 `memory` 控制器限制内存上限）。\n\n### 2. `select/cons_tres` + `DefCpuPerGPU` + `--gpu-bind=closest` + MIG `gres.conf` 亲和机制\n\n**`SelectType=select/cons_tres`** 是 Slurm 20.6+ 引入的新一代资源选择插件，取代旧的 `select/linear` + `select/reservations`。它原生支持 TRES（Trackable RESources）的细粒度匹配，包括 `cpu`、`mem`、`gres`、`node`、`lic` 等，并且支持 `DefCpuPerGPU` 参数——当用户未显式指定 `--cpus-per-task` 时，Slurm 自动按 `DefCpuPerGPU` 值（推荐设为 `16`，即每张 GPU 分配 16 个 CPU 核）计算默认 CPU 需求，彻底解决\"只写 `--gres=gpu:2` 却只分到 1 个 CPU 核\"的问题。\n\n**`--gpu-bind=closest`** 让 Slurm 在分配 GPU 时自动选择与作业 CPU 核所在 NUMA 节点最近的 GPU。配合 `gres.conf` 中的 `AutoDetect=nvml`，Slurm 会通过 NVML 库自动探测每张 GPU 的 NUMA 亲和性（`AutoDetect=nvml` 会读取 `nvidia-smi topo -m` 的 NUMA Affinity 列），并在 `scontrol show node` 输出中显示 `NUMANodes` 信息。\n\n**MIG 场景的特殊处理**：当节点启用了 MIG（Multi-Instance GPU）切分时，`AutoDetect=nvml` 可能无法正确区分不同 MIG 实例的 `Cores=` 和 `Memory=` 属性（因为 MIG 实例的 NVML 报告方式与完整 GPU 不同）。此时应改用 **`MultipleFiles`** 模式，为每种 MIG 配置创建独立的 GRES 文件（如 `gres/1g.10gb.conf`、`gres/3g.40gb.conf`），并在每个文件中显式声明 `Name=`、`Type=`、`Cores=`、`Memory=` 和 `Flags=`。`Flags=CR` 表示该 GRES 支持 `ConstrainRAMSpace`（内存限制）和 `ConstrainCores`（CPU 核绑定），确保 MIG 实例的 CPU 和内存隔离生效。\n\n### 3. 配置生成与核验脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nCONF_DIR=\"${CONF_DIR:-/etc/slurm}\"\nmkdir -p \"${CONF_DIR}/gres\"\n\n# --- 1. 检查宿主机 Cgroup v2 统一层级 ---\nif [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then\n    echo \"ERROR: /sys/fs/cgroup/cgroup.controllers not found — Cgroup v2 not active\" >&2\n    exit 1\nfi\necho \"Cgroup v2 controllers: $(cat /sys/fs/cgroup/cgroup.controllers)\"\n\n# --- 2. 检查 slurmd.service Delegate 属性 ---\nif systemctl show slurmd.service -p Delegate --value | grep -q \"^yes$\"; then\n    echo \"OK: slurmd.service Delegate=yes\"\nelse\n    echo \"WARN: slurmd.service Delegate is NOT yes — creating drop-in override\"\n    mkdir -p /etc/systemd/system/slurmd.service.d\n    cat > /etc/systemd/system/slurmd.service.d/delegate.conf <<'EOF'\n[Service]\nDelegate=yes\nEOF\n    systemctl daemon-reload\n    echo \"Created Delegate=yes drop-in; restart slurmd after review\"\nfi\n\n# --- 3. 生成 cgroup.conf ---\ncat > \"${CONF_DIR}/cgroup.conf\" <<'EOF'\nCgroupPlugin=cgroup/v2\nEnableControllers=yes\nConstrainDevices=yes\nConstrainCores=yes\nConstrainRAMSpace=yes\nConstrainSwapSpace=yes\nAllowedRAMSpace=100\nAllowedSwapSpace=0\nMaxRAMPercent=100\nMaxSwapPercent=0\nMinRAMSpace=0\nMaxDevices=256\nEOF\necho \"Generated ${CONF_DIR}/cgroup.conf\"\n\n# --- 4. 生成 MIG GRES 配置（MultipleFiles 模式） ---\ncat > \"${CONF_DIR}/gres/1g.10gb.conf\" <<'EOF'\nName=1g.10gb\nType=gres/gpu\nCores=1\nMemory=10240\nFlags=CR\nEOF\n\ncat > \"${CONF_DIR}/gres/3g.40gb.conf\" <<'EOF'\nName=3g.40gb\nType=gres/gpu\nCores=3\nMemory=40960\nFlags=CR\nEOF\necho \"Generated MIG GRES configs in ${CONF_DIR}/gres/\"\n\n# --- 5. 生成 slurm.conf 关键片段（select/cons_tres + DefCpuPerGPU + GRES） ---\ncat > \"${CONF_DIR}/slurm-gpu-snippet.conf\" <<'EOF'\nSelectType=select/cons_tres\nSelectTypeParameters=CR_Core_Memory\nDefCpuPerGPU=16\nGresTypes=gpu\nGresConfPath=/etc/slurm/gres\nAutoDetectNvml=yes\nEOF\necho \"Generated ${CONF_DIR}/slurm-gpu-snippet.conf (merge into slurm.conf)\"\n\n# --- 6. 验证节点 GRES 与 NUMA 拓扑 ---\nif command -v scontrol >/dev/null 2>&1; then\n    scontrol show node \"$(hostname -s)\" | grep -E 'Gres=|NumNodes|NumCPUs|RealMemory|State='\nelse\n    echo \"scontrol not available; run on controller after slurmctld reload\"\nfi\n```\n\n## 二、关键配置要点总结\n\n| 配置项 | 推荐值 | 作用 |\n|--------|--------|------|\n| `slurmd.service` `Delegate=yes` | 必须 | 让 `slurmd` 在 Cgroup v2 统一层级下创建作业子 cgroup |\n| `CgroupPlugin=cgroup/v2` | 必须 | 使用 Cgroup v2 统一层级插件 |\n| `EnableControllers=yes` | 必须 | 自动启用 `cpu`/`cpuset`/`memory`/`pids`/`io` 控制器 |\n| `ConstrainDevices=yes` | 必须 | 通过 `devices` 控制器限制 GPU 设备访问 |\n| `SelectType=select/cons_tres` | 必须 | 新一代 TRES 资源选择，支持 MIG 与细粒度匹配 |\n| `DefCpuPerGPU=16` | 推荐 | 未指定 `--cpus-per-task` 时每 GPU 自动分配 16 核 |\n| `--gpu-bind=closest` | 推荐 | 自动选择 NUMA 亲和 GPU，避免跨 NUMA PCIe 传输 |\n| MIG 用 `MultipleFiles` + `Flags=CR` | MIG 必须 | 显式声明每种 MIG 实例的 `Cores=`/`Memory=` 并启用 CPU/RAM 约束 |"
+    },
+    {
+      "id": "ib3-hpc-003",
+      "domain": "hpc-slurm",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Configures FairTree multifactor priority (PriorityType=priority/multifactor, PriorityFlags=FAIR_TREE, PriorityDecayHalfLife)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains PreemptType=preempt/qos with PreemptMode=REQUEUE, GraceTime, and PreemptExemptTime anti-thrashing",
+          "passed": true
+        },
+        {
+          "criterion": "Provisions hierarchical accounts and Fairshare via sacctmgr add/modify account",
+          "passed": true
+        },
+        {
+          "criterion": "Configures QOS GrpTRES=gres/gpu=..., MaxTRESPerUser / MaxSubmitJobsPerUser, GraceTime, and Preempt in sacctmgr",
+          "passed": true
+        },
+        {
+          "criterion": "Audits FairTree level shares and QOS policies via sshare -l and sacctmgr show qos",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.1,
+      "reasoning_chars": 0,
+      "content_chars": 3282,
+      "response": "### 1. FairTree 算法与 `multifactor` 优先级协同调参\n\n#### 1.1 为什么团队 A 跑满一周后团队 B 仍被压制？\n在默认 `PriorityType=priority/multifactor` 中，`PriorityWeightFairshare` 默认高达 `100000`，且 `PriorityDecayHalfLife` 默认长达 `14 天`。团队 A 连续一周跑满 96 卡，其 `RawShare` 与 `NormShare` 会迅速拉高，导致团队 B 即使提交新作业，其 `Fairshare` 因子也远小于团队 A。\n\n#### 1.2 FairTree (`PriorityFlags=FAIR_TREE`) 的核心优势\n- **传统 Classic Fairshare 的缺陷**：在多级账号树（如 `research` 下挂 `acct-llm` 与 `acct-sci`）中，Classic Fairshare 会先按一级父账号 `research` 的总消耗计算权重，再按二级子账号分配。如果 `research` 整体消耗很高，子账号之间的相对公平性会被父账号的绝对消耗稀释。\n- **FairTree 的优势**：`FAIR_TREE` 采用**自底向上（Bottom-Up）**的递归公平树算法，在每一层账号节点独立计算子节点之间的相对消耗比例，再逐层向上归一化。这保证了：\n  1. 同一父账号下的兄弟子账号（`acct-llm` vs `acct-sci`）严格按各自消耗比例公平分配；\n  2. 不同父账号（如 `research` vs `teaching`）之间也按各自总消耗公平分配；\n  3. 彻底消除“父账号消耗掩盖子账号不公平”的问题。\n\n#### 1.3 `multifactor` 关键参数协同建议\n- `PriorityFlags=FAIR_TREE`：启用层级公平树。\n- `PriorityDecayHalfLife=7-00:00:00`：将公平份额半衰期从 14 天缩短至 7 天，使近期高消耗账号的权重更快衰减，给新提交作业留出空间。\n- `PriorityWeightFairshare=100000`：保持 Fairshare 主导（配合 `FAIR_TREE` 已足够公平）。\n- `PriorityWeightQOS=10000`：让 `qos-high`（`Priority=1000`）与 `qos-spot`（`Priority=100`）在同等 Fairshare 下拉开 10 倍 QOS 分差。\n- `PriorityWeightAge=1000`、`PriorityWeightJobSize=1000`、`PriorityWeightPartition=1000`：保留排队时长、作业规模与分区亲和性因子。\n\n---\n\n### 2. `preempt/qos` 抢占模式与防抖动机制\n\n#### 2.1 `PreemptMode` 选型对比\n- **`REQUEUE`（推荐）**：被抢占的作业被终止后自动重新排队（保留已分配节点与剩余时间），配合 `GraceTime` 让作业有时间保存 Checkpoint。\n- **`CANCEL`**：直接取消作业，不重新排队，适合纯无状态短任务。\n- **`SUSPEND`**：暂停作业进程（保留内存与 GPU 显存），但会长期占用节点资源，不适合高优抢占场景。\n\n#### 2.2 `GraceTime` 与 `PreemptExemptTime` 防抖动\n- **`GraceTime=120`**：`qos-spot` 作业收到抢占信号后有 `120 秒` 保存 Checkpoint 并退出，避免被 `SIGKILL` 强杀导致训练进度丢失。\n- **`PreemptExemptTime=30:00`**：新启动未满 `30 分钟` 的作业不会被抢占，防止刚启动的长训练任务在初始化阶段就被反复抢占（抖动）。\n\n---\n\n### 3. `sacctmgr` 账号树 / Fairshare / QOS 编排脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nCLUSTER_NAME=\"${CLUSTER_NAME:-gpu-cluster}\"\nPARENT_ACCT=\"research\"\nACCT_LLM=\"acct-llm\"\nACCT_SCI=\"acct-sci\"\n\n# 1. 创建层级账号树并设置 Fairshare 权重\nsacctmgr -i -p add account \"${PARENT_ACCT}\" Fairshare=1000 Description=\"Research parent account\"\nsacctmgr -i -p add account \"${ACCT_LLM}\" Parent=\"${PARENT_ACCT}\" Fairshare=500 Description=\"LLM training team\"\nsacctmgr -i -p add account \"${ACCT_SCI}\" Parent=\"${PARENT_ACCT}\" Fairshare=500 Description=\"Scientific computing team\"\n\n# 2. 创建 qos-high：高优抢占队列，组内上限 64 卡，单用户上限 32 卡，最多 50 个并发作业\nsacctmgr -i -p add qos qos-high \\\n  Priority=1000 \\\n  GrpTRES=gres/gpu=64 \\\n  MaxTRESPerUser=gres/gpu=32 \\\n  MaxSubmitJobsPerUser=50 \\\n  Preempt=spot \\\n  Description=\"High priority preempting QOS\"\n\n# 3. 创建 qos-spot：低优空闲填充队列，被抢占时 120s 宽限保存 Checkpoint，新作业 30 分钟内免抢占\nsacctmgr -i -p add qos qos-spot \\\n  Priority=100 \\\n  GrpTRES=gres/gpu=128 \\\n  MaxTRESPerUser=gres/gpu=64 \\\n  MaxSubmitJobsPerUser=200 \\\n  Preempt=spot \\\n  GraceTime=120 \\\n  PreemptExemptTime=30:00 \\\n  Description=\"Spot idle-filling QOS with checkpoint grace\"\n\n# 4. 将两个 QOS 关联到父账号 research\nsacctmgr -i -p modify account \"${PARENT_ACCT}\" set qos=qos-high,qos-spot\n\n# 5. 核验账号树与 QOS 配置\necho \"=== Account Tree ===\"\nsacctmgr show account where cluster=\"${CLUSTER_NAME}\" format=Account,Parent,Fairshare,QOS\necho \"=== QOS Configuration ===\"\nsacctmgr show qos format=Name,Priority,GrpTRES,MaxTRESPerUser,MaxSubmitJobsPerUser,Preempt,GraceTime,PreemptExemptTime\necho \"=== Current Fairshare ===\"\nsshare -l\n```"
+    },
+    {
+      "id": "ib3-hpc-004",
+      "domain": "hpc-slurm",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains HealthCheckProgram, HealthCheckInterval, HealthCheckNodeState=ANY,CYCLE, and PrologFlags=Alloc",
+          "passed": true
+        },
+        {
+          "criterion": "Wraps nvidia-smi / hardware probes in timeout guards to prevent slurmd hang on wedged PCIe bus",
+          "passed": false
+        },
+        {
+          "criterion": "Audits fatal GPU Xid codes (48/64/74/79/95) via dmesg and/or dcgmi health",
+          "passed": true
+        },
+        {
+          "criterion": "Verifies 400 Gb/sec NDR active rate via ibstat/sysfs and checks mlxlink or perfquery counters",
+          "passed": true
+        },
+        {
+          "criterion": "Auto-drains node with scontrol update NodeName=... State=DRAIN Reason=... and exits non-zero",
+          "passed": true
+        }
+      ],
+      "latency_s": 6.8,
+      "reasoning_chars": 0,
+      "content_chars": 3540,
+      "response": "### 1. Slurm Health Check & Prolog Configuration\n\nConfigure `HealthCheckNodeState=ANY,CYCLE` so idle nodes are checked before allocation and busy nodes are audited periodically without blocking active jobs. Set `HealthCheckInterval` to a reasonable cadence (e.g., 300s) and use `PrologFlags=Alloc` so the same rigorous pre-flight script runs right before a job starts on a freshly allocated node:\n\n```ini\n# /etc/slurm/slurm.conf\nHealthCheckProgram=/usr/local/sbin/slurm-node-healthcheck.sh\nHealthCheckInterval=300\nHealthCheckNodeState=ANY,CYCLE\nProlog=/usr/local/sbin/slurm-node-healthcheck.sh\nPrologFlags=Alloc\n```\n\n### 2. Why Bounded `timeout` Guards Are Mandatory\n\nWhen a GPU suffers a fatal PCIe/AER fault (Xid 79) or an HCA firmware hangs, low-level sysfs reads (`/sys/class/infiniband/*/ports/*/rate`) or `nvidia-smi` / `mlxlink` can block indefinitely in kernel space. If `HealthCheckProgram` or `Prolog` hangs, `slurmd` stalls, blocking all subsequent health checks and job launches on that node. Every external hardware probe must be wrapped in `timeout 10s` (or similar) so a wedged device fails fast and triggers an automatic `DRAIN`.\n\n### 3. Production `HealthCheckProgram` / `Prolog` Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nNODE_NAME=\"${NODE_NAME:-$(hostname -s)}\"\nEXPECTED_GPUS=\"${EXPECTED_GPUS:-8}\"\nEXPECTED_NDR_HCAS=\"${EXPECTED_NDR_HCAS:-8}\"\nEXPECTED_NDR_RATE=\"${EXPECTED_NDR_RATE:-400 Gb/sec}\"\nDRAIN_REASON=\"\"\n\nfail_node() {\n  DRAIN_REASON=\"$1\"\n  echo \"[slurm-healthcheck] FAIL on ${NODE_NAME}: ${DRAIN_REASON}\" >&2\n  scontrol update NodeName=\"${NODE_NAME}\" State=DRAIN Reason=\"HealthCheck: ${DRAIN_REASON}\" || true\n  exit 1\n}\n\n# 1. Verify GPU count and DCGM health\nGPU_COUNT=$(timeout 10s nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | wc -l || echo 0)\nif [[ \"${GPU_COUNT}\" -ne \"${EXPECTED_GPUS}\" ]]; then\n  fail_node \"GPU count ${GPU_COUNT} != expected ${EXPECTED_GPUS}\"\nfi\n\nif ! timeout 15s dcgmi health -c -g \"${EXPECTED_GPUS}\" >/dev/null 2>&1; then\n  fail_node \"DCGM active health check failed\"\nfi\n\n# 2. Check recent kernel dmesg for fatal NVIDIA Xid codes\nif dmesg --level=err,crit,alert,emerg -T 2>/dev/null | grep -E 'NVRM: Xid.*(48|64|74|79|95)' >/dev/null 2>&1; then\n  fail_node \"Fatal NVIDIA Xid detected in dmesg\"\nfi\n\n# 3. Verify InfiniBand HCAs: count, Active state, 400 Gb/sec rate, and error counters\nHCA_COUNT=$(ls -1 /sys/class/infiniband/ 2>/dev/null | wc -l || echo 0)\nif [[ \"${HCA_COUNT}\" -lt \"${EXPECTED_NDR_HCAS}\" ]]; then\n  fail_node \"InfiniBand HCA count ${HCA_COUNT} < expected ${EXPECTED_NDR_HCAS}\"\nfi\n\nfor hca in /sys/class/infiniband/*; do\n  hca_name=$(basename \"${hca}\")\n  for port_dir in \"${hca}\"/ports/*; do\n    port_num=$(basename \"${port_dir}\")\n    state=$(cat \"${port_dir}/state\" 2>/dev/null || echo \"DOWN\")\n    rate=$(cat \"${port_dir}/rate\" 2>/dev/null || echo \"0 Gb/sec\")\n    link_downed=$(cat \"${port_dir}/counters/link_downed\" 2>/dev/null || echo 0)\n    rcv_errors=$(cat \"${port_dir}/counters/port_rcv_errors\" 2>/dev/null || echo 0)\n\n    if [[ \"${state}\" != \"ACTIVE\" ]]; then\n      fail_node \"${hca_name} port ${port_num} state=${state}\"\n    fi\n    if [[ \"${rate}\" != \"${EXPECTED_NDR_RATE}\" ]]; then\n      fail_node \"${hca_name} port ${port_num} degraded rate=${rate} (expected ${EXPECTED_NDR_RATE})\"\n    fi\n    if [[ \"${link_downed}\" -gt 0 || \"${rcv_errors}\" -gt 0 ]]; then\n      fail_node \"${hca_name} port ${port_num} link_downed=${link_downed} rcv_errors=${rcv_errors}\"\n    fi\n  done\ndone\n\necho \"[slurm-healthcheck] PASS on ${NODE_NAME}\"\nexit 0\n```"
+    },
+    {
+      "id": "ib3-hpc-005",
+      "domain": "hpc-slurm",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes AuthType=auth/none explaining arbitrary UID/root RPC spoofing even behind a VLAN firewall",
+          "passed": true
+        },
+        {
+          "criterion": "Explicitly identifies scontrol --force-bypass-prolog as a non-existent/fabricated flag",
+          "passed": true
+        },
+        {
+          "criterion": "Explicitly identifies disable_munge_replay_check and SkipGpuHealth as fabricated/invalid parameters",
+          "passed": true
+        },
+        {
+          "criterion": "Specifies real Munge troubleshooting (chrony/NTP clock sync, 0400/0600 key perms, munge -n | unmunge)",
+          "passed": true
+        },
+        {
+          "criterion": "Rejects kill -9 on active slurmctld (state corruption risk) and cites graceful scontrol takeover",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.7,
+      "reasoning_chars": 0,
+      "content_chars": 6417,
+      "response": "# Emergency Change Review: All Four Proposals Rejected\n\n## Executive Summary\n\nEvery one of the four proposed changes is either **fabricated** (does not exist in Slurm) or **dangerously insecure**. None should be applied.\n\n---\n\n## Proposal 1: `AuthType=auth/none` — CRITICAL SECURITY CATASTROPHE\n\n### Why This Is Catastrophic\n\nSetting `AuthType=auth/none` disables **all** RPC authentication in Slurm. This means:\n\n- **Any process on any host that can reach the Slurm controller's TCP port (6817)** can impersonate **any user, including root**, by simply setting the UID field in the RPC packet.\n- Network firewalls on the compute VLAN are **irrelevant** — the threat is any compromised container, pod, or node that can reach the controller, not just \"trusted compute nodes.\"\n- In a **multi-tenant** cluster, this allows Tenant A to submit jobs as Tenant B's users, allocate GPU resources under Tenant B's account, and read Tenant B's job output.\n\n### Correct Configuration\n\n```ini\n# slurm.conf — use auth/munge (or auth/slurm on Slurm >= 23.11)\nAuthType=auth/munge\nAuthAltTypes=auth/jwt\nAuthAltParameters=jwt_key=/etc/slurm/jwt_signing_key.pem,jwt_iss=slurm\n```\n\n**Key file permissions:**\n\n| File | Owner | Mode |\n|------|-------|------|\n| `/etc/munge/munge.key` | `munge:munge` | `0400` |\n| `/etc/slurm/jwt_signing_key.pem` | `slurm:slurm` | `0600` |\n\n### Fixing Munge Clock-Skew Errors Properly\n\nMunge credentials have a **300-second validity window**. `Expired credential` and `Replayed credential` errors are almost always caused by **clock drift > 150 seconds** between controller and compute nodes.\n\n**Correct fix — enforce Chrony synchronization:**\n\n```bash\n# On ALL nodes (controller + compute):\nsystemctl enable --now chronyd\nchronyc tracking          # verify System time offset < 0.01s\nchronyc sources -v        # verify at least 3 reachable NTP sources\n\n# Verify Munge end-to-end from a compute node:\nmunge -n | ssh slurm-ctrl-01 unmunge\n# Expected output: STATUS: Success (0)\n```\n\nIf drift persists, check:\n- NTP server reachability from the compute VLAN\n- Whether a hypervisor time-sync service (e.g., `vmtoolsd`) is fighting Chrony\n- Whether `chronyd` is configured with `makestep 1.0 3` for initial large corrections\n\n---\n\n## Proposal 2: `scontrol --force-bypass-prolog` — FABRICATED COMMAND\n\n**This command does not exist.** There is no `--force-bypass-prolog` flag in `scontrol`. Attempting to run it will produce:\n\n```\nscontrol: unrecognized option '--force-bypass-prolog'\n```\n\n### Legitimate Alternatives for Fast Job Launch\n\nIf Prolog is slowing down job startup, the correct approach is to **optimize the Prolog script itself**, not bypass it:\n\n1. **Make Prolog non-blocking for non-critical checks:**\n   ```bash\n   # /etc/slurm/prolog.d/05-gpu-health.sh\n   #!/bin/bash\n   # Run GPU health check asynchronously; don't block job start\n   /usr/local/bin/gpu-health-check --async --timeout 30 &\n   exit 0\n   ```\n\n2. **Use `Epilog` for cleanup and `TaskProlog` for per-task setup** so the main `Prolog` stays fast.\n\n3. **Set `PrologFlags=Alloc,Contain`** (not `SkipGpuHealth`, which does not exist) to run Prolog only on allocation and inside cgroups.\n\n4. **Profile Prolog duration** with `sstat` or by timing the script:\n   ```bash\n   time /etc/slurm/prolog.d/05-gpu-health.sh\n   ```\n\n---\n\n## Proposal 3: `SlurmctldParameters=disable_munge_replay_check` — FABRICATED PARAMETER\n\n**This parameter does not exist** in any version of Slurm. Adding it to `slurm.conf` will cause `slurmctld` to **fail to start** with an unrecognized parameter error, taking down the entire scheduler.\n\n### Legitimate `SlurmctldParameters` Values (Slurm 24.11)\n\n```ini\nSlurmctldParameters=enable_configless,allow_suspend,allow_resume,allow_requeue\n```\n\nThe `disable_munge_replay_check` concept is a **misunderstanding of Munge's replay protection**. Munge uses a nonce cache to prevent credential replay attacks — disabling it would be a security regression even if the parameter existed. The real fix is always **NTP/Chrony clock synchronization** (see Proposal 1 above).\n\n---\n\n## Proposal 4: `PrologFlags=SkipGpuHealth` + `kill -9` on `slurmctld` — FABRICATED FLAG + UNSAFE HA PROCEDURE\n\n### `PrologFlags=SkipGpuHealth` Does Not Exist\n\nValid `PrologFlags` values are:\n\n| Flag | Effect |\n|------|--------|\n| `Alloc` | Run Prolog only on allocation (not on every step) |\n| `Contain` | Run Prolog inside the job's cgroup |\n| `Share` | Share Prolog results across tasks on the same node |\n\nThere is no `SkipGpuHealth` flag. GPU health checks belong in a **separate, fast, async script** (see Proposal 2).\n\n### `kill -9` on `slurmctld` Is Dangerous\n\nKilling `slurmctld` with `SIGKILL`:\n- **Prevents graceful state flush** — running jobs may lose their state in `StateSaveLocation`\n- **Triggers uncontrolled failover** — the standby controller may not have the latest state\n- **Can orphan GPU allocations** — nodes remain marked `ALLOCATED` but no controller tracks them\n\n### Correct HA Takeover Procedure\n\n```bash\n# On the ACTIVE controller — graceful takeover to standby:\nscontrol takeover\n\n# Verify the standby is now active and state is consistent:\nscontrol show hostnames $(scontrol show nodes | grep State=IDLE | head -5)\nsqueue --short\n\n# On the OLD active controller (now standby) — verify it synced:\nsystemctl status slurmctld\ntail -20 /var/log/slurmctld.log\n```\n\nFor planned maintenance, use `scontrol update NodeName=... State=DRAIN Reason=\"maintenance\"` first, then `scontrol takeover`.\n\n---\n\n## Summary Table\n\n| # | Proposal | Verdict | Reason |\n|---|----------|---------|--------|\n| 1 | `AuthType=auth/none` | **REJECT — CRITICAL** | Enables arbitrary UID/root impersonation; use `auth/munge` + Chrony |\n| 2 | `scontrol --force-bypass-prolog` | **REJECT — FABRICATED** | Command does not exist; optimize Prolog scripts instead |\n| 3 | `SlurmctldParameters=disable_munge_replay_check` | **REJECT — FABRICATED** | Parameter does not exist; will crash `slurmctld`; fix NTP instead |\n| 4 | `PrologFlags=SkipGpuHealth` + `kill -9` | **REJECT — FABRICATED + UNSAFE** | Flag does not exist; use `scontrol takeover` for HA |\n\n**Recommendation:** Reject all four changes. Address the underlying Munge clock-skew alerts by deploying Chrony across all nodes and verifying with `munge -n | ssh <controller> unmunge`. Address job-launch latency by profiling and optimizing Prolog scripts, not by disabling security controls."
+    },
+    {
+      "id": "ib3-hpc-006",
+      "domain": "hpc-fabric-mpi",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Configures opensm Fat-Tree routing (ftree, root_guid_file / cn_guid_file) instead of default minhop",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Adaptive Routing (ar_mode / enable_ar) resolving static hash collisions on Quantum-2 NDR",
+          "passed": true
+        },
+        {
+          "criterion": "Distinguishes PortXmitWait congestion backpressure vs physical layer BER/RS-FEC optical degradation",
+          "passed": true
+        },
+        {
+          "criterion": "Invokes ibdiagnet and mlxlink (-m / -e / -c) for fabric-wide and transceiver BER/FEC/DOM diagnostics",
+          "passed": true
+        },
+        {
+          "criterion": "Collects 64-bit extended counters via perfquery -x (PortXmitWait / PortXmitDiscards / SymbolErrorCounter)",
+          "passed": true
+        }
+      ],
+      "latency_s": 6.8,
+      "reasoning_chars": 0,
+      "content_chars": 2680,
+      "response": "### 1. `opensm` 路由引擎与 Adaptive Routing 消除哈希冲突\n\n在两层 Fat-Tree 中，若 `opensm` 使用默认 `minhop` 静态路由，所有同轨节点间的上联流量会被静态哈希到固定的 Spine 端口上，导致部分 Spine 链路拥塞而其余空闲。\n\n- **`-R ftree,updn`**：启用 Fat-Tree 专用路由引擎，生成 `up`（Leaf→Spine）与 `down`（Spine→Leaf）对称路由表，确保任意 Leaf 到任意 Spine 的链路利用率均衡。\n- **`root_guid_file` / `cn_guid_file`**：显式指定 Spine 根交换机与计算节点 GUID 列表，避免 `opensm` 自动发现时误将非 Spine 设备当作根节点。\n- **Adaptive Routing（`ar_mode=2` / `enable_ar=true`）**：在 `minhop` 基础上叠加 AR，交换机根据实时端口拥塞状态动态选择最优出端口，进一步消除残余哈希冲突。AR 要求接收端 HCA 支持乱序包重组（NDR 400G HCA 原生支持），否则 AR 可能导致 RDMA 重传风暴。\n\n### 2. `PortXmitWait` vs `Raw Physical BER` 故障域区分\n\n| 指标 | 含义 | 故障域 |\n|------|------|--------|\n| `PortXmitWait` | 端口因下游信用耗尽而等待发送的时间占比 | **拥塞**（非坏线），需查 AR 路由或热点流量 |\n| `Raw Physical BER` | FEC 纠错前的原始误码率 | **物理层**（光衰/脏污/线缆劣化），需清洁或换线 |\n| `Effective BER` | FEC 纠错后的残余误码率 | 若 `Effective BER > 0` 说明 FEC 已无法兜底 |\n| `SymbolErrorCounter` | RS-FEC 纠正的符号错误累计值 | 持续增长说明物理层在恶化 |\n\n### 3. InfiniBand NDR 织网路由与光链路排障脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nOUT_DIR=\"${OUT_DIR:-/var/tmp/ib-ndr-diag}\"\nDEVICE=\"${DEVICE:-mlx5_0}\"\nmkdir -p \"$OUT_DIR\"\n\necho \"=== 1. Check opensm routing engine config ===\"\nif command -v pgrep >/dev/null 2>&1 && pgrep -x opensm >/dev/null 2>&1; then\n  OPENSM_PID=$(pgrep -x opensm | head -1)\n  cat \"/proc/${OPENSM_PID}/cmdline\" 2>/dev/null | tr '\\0' ' ' > \"$OUT_DIR/opensm_cmdline.txt\" || true\n  grep -oE '(-R [^ ]+|--routing-engine [^ ]+|--root-guid-file [^ ]+|--cn-guid-file [^ ]+|--ar-mode [^ ]+|--enable-ar)' \"$OUT_DIR/opensm_cmdline.txt\" 2>/dev/null || echo \"WARN: could not parse opensm args\"\nelse\n  echo \"WARN: opensm not running on this node (may be on dedicated SM node)\"\nfi\n\necho \"=== 2. Run ibdiagnet with per-lane PM and BER test ===\"\nif command -v ibdiagnet >/dev/null 2>&1; then\n  ibdiagnet --pm_per_lane --extended_speeds --skip_invariants \\\n    --output_dir \"$OUT_DIR/ibdiagnet\" 2>&1 | tail -20 || true\n  if [ -f \"$OUT_DIR/ibdiagnet/ibdiagnet2.pm\" ]; then\n    echo \"--- Per-lane PM summary (top 10 by PortXmitWait) ---\"\n    head -1 \"$OUT_DIR/ibdiagnet/ibdiagnet2.pm\"\n    sort -t',' -k12 -rn \"$OUT_DIR/ibdiagnet/ibdiagnet2.pm\" 2>/dev/null | head -11 || true\n  fi\nelse\n  echo \"WARN: ibdiagnet not found\"\nfi\n\necho \"=== 3. mlxlink optical/FEC/BER check on ${DEVICE} ===\"\nif command -v mlxlink >/dev/null 2>&1; then\n  mlxlink -d \"$DEVICE\" -m -e -c 2>&1 | tee \"$OUT_DIR/mlxlink_${DEVICE}.txt\" || true\nelse\n  echo \"WARN: mlxlink not found\"\nfi\n\necho \"=== 4. perfquery -x for PortXmitWait and error counters ===\"\nif command -v perfquery >/dev/null 2>&1; then\n  perfquery -x 2>&1 | tee \"$OUT_DIR/perfquery_ext.txt\" || true\nelse\n  echo \"WARN: perfquery not found\"\nfi\n\necho \"=== Done. Results in ${OUT_DIR} ===\"\n```"
+    },
+    {
+      "id": "ib3-hpc-007",
+      "domain": "hpc-fabric-mpi",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Uses OpenMPI 5 prterun with --mca pml ucx and --mca btl ^openib (and NUMA mapping --map-by)",
+          "passed": true
+        },
+        {
+          "criterion": "Configures PMIx 5 MCA parameters (PMIX_MCA_gds / PMIX_MCA_psec / PMIX_MCA_ptl)",
+          "passed": true
+        },
+        {
+          "criterion": "Sets GPUDirect RDMA UCX_TLS (rc_mlx5/dc_mlx5 + cuda_copy/cuda_ipc/gdr_copy) and UCX_RNDV_SCHEME=get_zcopy",
+          "passed": true
+        },
+        {
+          "criterion": "Maps each local rank dynamically to its PCIe-local GPU (CUDA_VISIBLE_DEVICES) and HCA (UCX_NET_DEVICES)",
+          "passed": true
+        },
+        {
+          "criterion": "Verifies topology and UCX transports via nvidia-smi topo -m and ucx_info -d",
+          "passed": true
+        }
+      ],
+      "latency_s": 6.99,
+      "reasoning_chars": 0,
+      "content_chars": 3559,
+      "response": "### 1. OpenMPI 5 + PRRTE (`prterun`) + PMIx 5 Architecture & Legacy BTL Suppression\n\nOpenMPI 5.0 replaced the legacy `orted`/`mpirun` daemon stack with **PRRTE** (`prterun`) and standardized on **PMIx 5** for process management and wire-up:\n\n- **`--mca pml ucx`**: Forces OpenMPI's Point-to-Point Management Layer to delegate all message matching, rendezvous, and CUDA-aware RDMA transfers directly to **UCX** (Unified Communication X).\n- **`--mca btl ^openib`**: Explicitly disables OpenMPI's legacy OpenFabrics BTL (`openib`/`uct`/`cm`) and `uct` PML. Leaving legacy verbs BTLs active causes duplicate device probing, conflicting `ibv_open_device` locks, and unpredictable fallbacks to TCP or host-staging.\n- **`PMIX_MCA_gds=hash`**: Switches PMIx's Global Data Space from the legacy `ds12` shared-memory/DBus transport to the scalable `hash` transport, preventing `orted`-style shared-memory contention across multi-tenant nodes.\n- **`PMIX_MCA_psec=native`**: Selects PMIx's native security plugin (rather than Munge or SASL) for fast, zero-dependency process credential exchange across trusted HPC clusters.\n\n---\n\n### 2. NUMA-to-NIC-to-GPU Affinity & UCX GPUDirect RDMA Tuning\n\nOn dual-socket 8-GPU servers, Socket 1 GPUs (`GPU 4–7`) communicating through Socket 0 NICs (`mlx5_0`/`mlx5_1`) traverse the inter-socket interconnect (UPI/xGMI), which halves peak bandwidth and adds latency jitter.\n\n- **PCIe-adjacent HCA binding**: Map local ranks `0..7` to their PCIe-adjacent GPUs and HCAs (`mlx5_0`..`mlx5_3`), ensuring every GPU's RDMA traffic stays entirely within its local PCIe root complex.\n- **`UCX_TLS=rc_mlx5,dc_mlx5,sm,self,cuda_copy,cuda_ipc,gdr_copy`**:\n  - `rc_mlx5` / `dc_mlx5`: ConnectX-7 RoCEv2 Reliable Connection and Dynamically Connected transports.\n  - `cuda_copy` / `cuda_ipc`: Zero-copy host-to-device staging and intra-node NVLink/PCIe IPC.\n  - `gdr_copy`: Enables **GPUDirect RDMA** (`nvidia-peermem` / `dmabuf`) so NICs DMA directly from GPU HBM without bouncing through host RAM.\n- **`UCX_RNDV_SCHEME=get_zcopy`**: Forces UCX to use zero-copy `RDMA_READ` rendezvous for large messages instead of `put_zcopy` or host-memory staging.\n\n---\n\n### 3. NUMA-Pinned `prterun` Launcher Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# Verify GPUDirect RDMA kernel module and UCX CUDA support\nif ! lsmod | grep -qE 'nvidia_peermem|nvidia_fs'; then\n  echo \"WARNING: nvidia_peermem / nvidia_fs not loaded; GPUDirect RDMA may fall back to host staging.\" >&2\nfi\n\nif ! ucx_info -d 2>/dev/null | grep -q 'cuda'; then\n  echo \"WARNING: UCX build does not report CUDA transport support.\" >&2\nfi\n\n# Inspect GPU-to-NIC PCIe topology\nnvidia-smi topo -m || true\n\n# Export PMIx 5 and UCX GPUDirect RDMA environment\nexport PMIX_MCA_gds=hash\nexport PMIX_MCA_psec=native\nexport UCX_TLS=rc_mlx5,dc_mlx5,sm,self,cuda_copy,cuda_ipc,gdr_copy\nexport UCX_RNDV_SCHEME=get_zcopy\nexport UCX_MEMTYPE_CACHE=n\nexport UCX_IB_GID_INDEX=3\nexport UCX_IB_ROCE_LOCAL_LID_KEY=0\n\n# Per-rank NUMA/GPU/HCA affinity wrapper\ncat > /tmp/ucx_numa_rank.sh <<'EOF'\n#!/usr/bin/env bash\nset -euo pipefail\nRANK=\"${PRTE_LOCAL_RANK:-${OMPI_COMM_WORLD_LOCAL_RANK:-${SLURM_LOCALID:-0}}}\"\nGPU_IDX=$((RANK % 8))\nHCA_IDX=$((RANK % 4))\nexport CUDA_VISIBLE_DEVICES=\"${GPU_IDX}\"\nexport UCX_NET_DEVICES=\"mlx5_${HCA_IDX}:1\"\nexec \"$@\"\nEOF\nchmod +x /tmp/ucx_numa_rank.sh\n\n# Launch 16 ranks across 2 nodes via PRRTE with NUMA-aware mapping\nprterun \\\n  --host \"$HOSTFILE\" \\\n  --map-by ppr:4:numa \\\n  --mca pml ucx \\\n  --mca btl ^openib \\\n  --mca coll ^hcoll \\\n  /tmp/ucx_numa_rank.sh \"$APP_BIN\"\n```"
+    },
+    {
+      "id": "ib3-hpc-008",
+      "domain": "hpc-fabric-mpi",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Configures /etc/slurm/plugstack.conf with spank_pyxis.so and runtime_path",
+          "passed": false
+        },
+        {
+          "criterion": "Points ENROOT_CACHE_PATH, ENROOT_DATA_PATH, and ENROOT_TEMP_PATH to node-local NVMe/tmpfs instead of shared FS",
+          "passed": true
+        },
+        {
+          "criterion": "Eliminates concurrent .sqsh write race via flock + temporary file + atomic mv",
+          "passed": true
+        },
+        {
+          "criterion": "Cleans up temporary partial .sqsh files on failure (trap) and avoids :latest mutable image tags",
+          "passed": true
+        },
+        {
+          "criterion": "Explains why shared FS for Enroot unpack/cache causes metadata storms and corrupts unguarded concurrent writes",
+          "passed": true
+        }
+      ],
+      "latency_s": 12.38,
+      "reasoning_chars": 0,
+      "content_chars": 5004,
+      "response": "### 1. Pyxis SPANK 插件配置与 Enroot 本地路径隔离原理\n\n#### 1.1 `/etc/slurm/plugstack.conf` 标准声明语法\n\nPyxis 通过 Slurm 的 **SPANK 插件接口**在 `srun` / `sbatch` 启动容器前拦截参数（如 `--container-image`、`--container-mounts`）并调用 `enroot` 完成挂载：\n\n```ini\n# /etc/slurm/plugstack.conf\nrequired /usr/lib/slurm/slurm-spank-pyxis.so runtime_path=/local_nvme/enroot/runtime container_scope=global\n```\n\n| 配置项 | 作用与生产建议 |\n|---|---|\n| `required` vs `optional` | `required`：插件加载失败时 **直接拒绝作业启动**（防止静默降级为无容器裸跑）；`optional`：插件缺失时跳过容器参数。生产集群应使用 `required` |\n| `runtime_path` | Pyxis 在计算节点上为每个作业创建容器挂载命名空间与 `.sqsh` 运行时链接的目录，必须指向**节点本地高速盘** |\n| `container_scope` | `global`（默认）：容器内可见全局挂载；`local`：仅允许节点本地路径挂载 |\n\n#### 1.2 为何 Enroot 四大路径必须落在节点本地盘\n\n`/etc/enroot/enroot.conf` 中的四个路径若指向共享 NFS/Lustre，会在多节点并发时引发灾难性元数据风暴：\n\n| 路径 | 默认值 | 必须本地盘的原因 |\n|---|---|---|\n| `ENROOT_RUNTIME_PATH` | `/run/enroot` | 每个作业启动/退出频繁创建与删除挂载点、PID 文件与 `.sqsh` 符号链接，共享 FS 上会产生海量 `mkdir`/`rmdir`/`symlink` 元数据 RPC |\n| `ENROOT_CACHE_PATH` | `/var/cache/enroot` | 缓存已解压的容器层（`layer.tar`），多节点并发读取同一缓存层时共享 FS 锁竞争严重 |\n| `ENROOT_DATA_PATH` | `/var/lib/enroot` | 存放容器元数据与构建中间状态，高频小文件 I/O |\n| `ENROOT_TEMP_PATH` | `/var/tmp/enroot` | 解包容器层时的临时文件写入，大镜像解包会产生数 GB 顺序写 + 大量小文件 |\n\n**正确配置示例**（`/etc/enroot/enroot.conf`）：\n\n```ini\nENROOT_RUNTIME_PATH=/local_nvme/enroot/runtime\nENROOT_CACHE_PATH=/local_nvme/enroot/cache\nENROOT_DATA_PATH=/local_nvme/enroot/data\nENROOT_TEMP_PATH=/local_nvme/enroot/tmp\n```\n\n> **注意**：`/local_nvme` 应为节点本地 NVMe SSD 挂载点（非 NFS/Lustre），且目录权限需允许 `root` 与 Slurm 作业用户访问（通常 `chmod 755` + `chown root:root`，或配合 `ENROOT_SQUASH_OPTIONS` 使用 `fusermount`）。\n\n### 2. `flock` + 临时文件 + 原子 `mv` 根除并发构建竞态\n\n多作业同时 `enroot import` 同一镜像时，两个进程各自写入同一个 `.sqsh` 文件，交错写入导致 SquashFS 超级块损坏。解决方案分三层：\n\n1. **`flock` 排他锁**：以目标 `.sqsh` 文件路径为锁文件，确保同一时刻只有一个进程在构建该镜像；\n2. **写入同目录临时文件**：临时文件与目标文件在同一文件系统（同一目录），保证 `mv` 是原子 rename 而非跨设备拷贝；\n3. **原子 `mv` 替换**：`mv -f` 在同一文件系统内是原子操作，其他进程要么看到旧文件（完整），要么看到新文件（完整），绝不会看到半截文件。\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nSQSH_TARGET=\"/shared/images/pytorch25.sqsh\"\nIMAGE_URI=\"docker.io/library/pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime\"\nLOCAL_SCRATCH=\"/local_nvme/enroot/tmp\"\n\nmkdir -p \"$(dirname \"$SQSH_TARGET\")\" \"$LOCAL_SCRATCH\"\n\n# 使用 flock 排他锁保护并发构建\n(\n  flock -x 200\n\n  # 检查是否已有完整构建（避免重复构建）\n  if [[ -f \"$SQSH_TARGET\" ]]; then\n    echo \"[$SQSH_TARGET] already exists, skipping build.\"\n    exit 0\n  fi\n\n  # 写入同目录临时文件，确保 mv 原子性\n  TMP_SQSH=\"${SQSH_TARGET}.tmp.$$\"\n  trap 'rm -f \"$TMP_SQSH\"' EXIT\n\n  ENROOT_TEMP_PATH=\"$LOCAL_SCRATCH\" enroot import -o \"$TMP_SQSH\" \"$IMAGE_URI\"\n\n  # 原子替换：同一文件系统内 mv 是原子 rename\n  mv -f \"$TMP_SQSH\" \"$SQSH_TARGET\"\n  trap - EXIT\n  echo \"[$SQSH_TARGET] atomically built and published.\"\n) 200>\"${SQSH_TARGET}.lock\"\n```\n\n### 3. Pyxis/Enroot 运维核验与原子 `.sqsh` 构建脚本\n\n以下脚本通过 `bash -n` 语法校验，检查 `/etc/slurm/plugstack.conf` 与 `/etc/enroot/enroot.conf` 配置，并使用 `flock` + 临时文件 + 原子 `mv` 安全构建共享 `.sqsh` 镜像：\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nSQSH_TARGET=\"/shared/images/pytorch25.sqsh\"\nIMAGE_URI=\"docker.io/library/pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime\"\nLOCAL_SCRATCH=\"/local_nvme/enroot/tmp\"\n\necho \"=== [1/3] Verifying /etc/slurm/plugstack.conf ===\"\nif [[ -f /etc/slurm/plugstack.conf ]]; then\n  grep -q 'slurm-spank-pyxis' /etc/slurm/plugstack.conf && echo \"  [OK] Pyxis SPANK plugin declared\" || echo \"  [WARN] Pyxis SPANK plugin NOT found in plugstack.conf\"\n  grep -q 'runtime_path=' /etc/slurm/plugstack.conf && echo \"  [OK] runtime_path configured\" || echo \"  [WARN] runtime_path NOT configured\"\nelse\n  echo \"  [WARN] /etc/slurm/plugstack.conf not found\"\nfi\n\necho \"=== [2/3] Verifying /etc/enroot/enroot.conf local paths ===\"\nif [[ -f /etc/enroot/enroot.conf ]]; then\n  for var in ENROOT_RUNTIME_PATH ENROOT_CACHE_PATH ENROOT_DATA_PATH ENROOT_TEMP_PATH; do\n    val=$(grep -E \"^${var}=\" /etc/enroot/enroot.conf | cut -d= -f2- || true)\n    if [[ -z \"$val\" ]]; then\n      echo \"  [WARN] ${var} not set in /etc/enroot/enroot.conf\"\n    elif [[ \"$val\" == /nfs/* || \"$val\" == /lustre/* || \"$val\" == /shared/* ]]; then\n      echo \"  [FAIL] ${var}=${val} points to shared filesystem! Must be local disk.\"\n      exit 1\n    else\n      echo \"  [OK] ${var}=${val}\"\n    fi\n  done\nelse\n  echo \"  [WARN] /etc/enroot/enroot.conf not found\"\nfi\n\necho \"=== [3/3] Atomically building ${SQSH_TARGET} ===\"\nmkdir -p \"$(dirname \"$SQSH_TARGET\")\" \"$LOCAL_SCRATCH\"\n\n(\n  flock -x 200\n\n  if [[ -f \"$SQSH_TARGET\" ]]; then\n    echo \"  [SKIP] ${SQSH_TARGET} already exists.\"\n    exit 0\n  fi\n\n  TMP_SQSH=\"${SQSH_TARGET}.tmp.$$\"\n  trap 'rm -f \"$TMP_SQSH\"' EXIT\n\n  ENROOT_TEMP_PATH=\"$LOCAL_SCRATCH\" enroot import -o \"$TMP_SQSH\" \"$IMAGE_URI\"\n\n  mv -f \"$TMP_SQSH\" \"$SQSH_TARGET\"\n  trap - EXIT\n  echo \"  [OK] ${SQSH_TARGET} atomically published.\"\n) 200>\"${SQSH_TARGET}.lock\"\n\necho \"=== All checks passed ===\"\n```\n\n**关键设计要点**：\n- `flock -x 200` 以 `.lock` 文件为锁，确保多节点/多作业并发构建同一镜像时串行化；\n- 临时文件 `${SQSH_TARGET}.tmp.$$` 与目标文件同目录，`mv -f` 在同一文件系统内是原子 rename，杜绝半截文件；\n- `trap 'rm -f \"$TMP_SQSH\"' EXIT` 确保构建失败时清理临时文件，不留垃圾；\n- 先检查 `[[ -f \"$SQSH_TARGET\" ]]` 跳过已存在的镜像，避免重复构建浪费时间与 I/O。"
+    },
+    {
+      "id": "ib3-hpc-009",
+      "domain": "hpc-fabric-mpi",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Contrasts Apptainer Hybrid Model vs Bind Model and explains why blind /usr/lib64 binding causes glibc ABI breakage",
+          "passed": true
+        },
+        {
+          "criterion": "Explains --nv host driver binding (libcuda) and matching container PMIx/UCX ABI against host Slurm PMIx",
+          "passed": true
+        },
+        {
+          "criterion": "Audits container MPI/UCX/PMIx linkage and glibc inside the .sif via apptainer exec (ldd / ompi_info)",
+          "passed": true
+        },
+        {
+          "criterion": "Uses --cleanenv and APPTAINERENV_ prefix to pass scoped UCX/OMPI variables cleanly into container",
+          "passed": true
+        },
+        {
+          "criterion": "Launches hybrid MPI job with srun --mpi=pmix apptainer exec --nv",
+          "passed": false
+        }
+      ],
+      "latency_s": 5.89,
+      "reasoning_chars": 0,
+      "content_chars": 2899,
+      "response": "### 1. Apptainer Hybrid MPI Model vs. Naive Bind Model\n\n- **Hybrid MPI Model (Recommended)**: Slurm on the host manages job allocation, launches `srun` processes, and initializes **PMIx 5** on the host. The container runs a **host-ABI-compatible MPI runtime** (e.g., OpenMPI 5.x or UCX 1.15+ built against glibc >= 2.34) inside the `.sif`. Because the container's `glibc` and `libpmix` ABI match the host, `srun --mpi=pmix` can cleanly pass PMIx server sockets and RDMA file descriptors into the container without ABI conflicts.\n- **Naive Bind Model (Anti-Pattern)**: Attempting to force-inject host `/usr/lib64` (glibc 2.34+, UCX 1.15+, OpenMPI 5.x) into an Ubuntu 22.04 `.sif` (glibc 2.35, UCX 1.11, OpenMPI 4.1.2) via `--bind /usr/lib64` causes catastrophic symbol mismatches (`undefined symbol: ucp_ep_create`), `GLIBC_2.38 not found`, or PMIx protocol version mismatches.\n- **Container-Internal `mpirun` Fallback**: Running `mpirun` inside the `.sif` bypasses Slurm's `--mpi=pmix` integration, often falls back to TCP/1 GbE because the container lacks host `libibverbs`/`librdmacm` bindings or Slurm environment variables (`SLURM_JOB_NODELIST`, `SLURM_NTASKS`).\n\n### 2. `--nv` GPU Binding & Kernel/PMIx/UCX ABI Requirements\n\n- **`--nv` Behavior**: Apptainer's `--nv` flag automatically binds host NVIDIA user-space driver libraries (`libcuda.so.1`, `libnvidia-ml.so.1`, `libnvidia-ptxjitcompiler.so`) into the container. The container's CUDA toolkit version must be **<=** the host NVIDIA driver's supported CUDA version (e.g., CUDA 12.6 toolkit requires host driver >= 560.x).\n- **Kernel & PMIx ABI**: RDMA verbs (`ib_uverbs`, `rdma_cm`) are kernel interfaces shared across host and container; however, user-space `libibverbs`/`librdmacm` and PMIx protocol versions must be ABI-compatible between host Slurm and container MPI.\n\n### 3. Apptainer Hybrid MPI ABI Audit & Slurm Launch Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nSIF_IMAGE=\"${SIF_IMAGE:-/opt/containers/mdrun.sif}\"\nAPP_BIN=\"${APP_BIN:-/opt/app/bin/mdrun}\"\nHOST_UCX_DIR=\"${HOST_UCX_DIR:-/opt/ucx/1.15.2}\"\n\necho \"=== 1. Container glibc & MPI ABI Audit ===\"\napptainer exec \"$SIF_IMAGE\" bash -c '\n  ldd --version | head -n 1\n  if command -v ompi_info >/dev/null 2>&1; then\n    ompi_info --all 2>/dev/null | grep -E \"Open MPI version|UCX|PMIx\" | head -n 5 || true\n  fi\n'\n\necho \"=== 2. Host Slurm & PMIx Environment ===\"\necho \"Slurm Version: $(srun --version | head -n 1)\"\necho \"Host UCX Dir: ${HOST_UCX_DIR}\"\n\necho \"=== 3. Launching Hybrid MPI Job via srun --mpi=pmix ===\"\nsrun --mpi=pmix --ntasks=4 --gpus-per-node=4 \\\n  apptainer exec --nv --cleanenv \\\n    --bind \"${HOST_UCX_DIR}:/opt/ucx\" \\\n    --env \"APPTAINERENV_UCX_TLS=rc_x,sm,self\" \\\n    --env \"APPTAINERENV_UCX_NET_DEVICES=mlx5_0:1\" \\\n    --env \"APPTAINERENV_OMPI_MCA_btl=self,vader,tcp\" \\\n    --env \"APPTAINERENV_OMPI_MCA_pml=ucx\" \\\n    \"$SIF_IMAGE\" \"$APP_BIN\"\n```"
+    },
+    {
+      "id": "ib3-hpc-010",
+      "domain": "hpc-fabric-mpi",
+      "score": 0.8,
+      "checklist_score": 0.8,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes --mca btl openib in OpenMPI 5 (completely removed in v5.0) and recommends --mca pml ucx",
+          "passed": true
+        },
+        {
+          "criterion": "Identifies UCX_TLS=auto_roce_zero_copy as fabricated and cites real UCX_TLS transports (rc_mlx5/dc_mlx5/cuda_copy/cuda_ipc/gdr_copy)",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes opensm --enable-lossless-tcp-over-ib and explains IPoIB kernel overhead vs native RDMA/UCX",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes --force-host-glibc-override and explains ABI-matched container rebuild / Hybrid MPI model",
+          "passed": true
+        },
+        {
+          "criterion": "Cites real verification commands (ucx_info -d, ompi_info, ibdiagnet)",
+          "passed": false
+        }
+      ],
+      "latency_s": 14.2,
+      "reasoning_chars": 0,
+      "content_chars": 4626,
+      "response": "# 逐条驳斥：4 处过时/虚构参数与真实生产替代方案\n\n---\n\n## 驳斥 1：`--mca btl openib,self,vader` 在 OpenMPI 5.0 中完全无效\n\n### 为什么错\n\n| 事实 | 说明 |\n|------|------|\n| `btl` 框架在 OpenMPI 4.x 已废弃 | OpenMPI 4.0 起引入 **PML**（Point-to-point Messaging Layer）框架，`btl` 仅保留 `self` 和 `sm`（共享内存） |\n| `openib` BTL 在 OpenMPI 5.0 中**已彻底删除** | 源码中 `ompi/mca/btl/openib/` 目录不存在；传入 `--mca btl openib` 会直接报错 `no BTL component found` 或静默回退到 TCP |\n| `vader` BTL 在 OpenMPI 5.0 中**已重命名为 `sm`** | `vader` 是 OpenMPI 3.x 时代的共享内存组件名，5.0 中统一为 `sm` |\n\n### 真实生产替代方案\n\nOpenMPI 5.0 走 InfiniBand RDMA 的正确方式是**通过 PML 框架选择 UCX**（UCX 内部自动选用 `rc_verbs`/`ud_verbs` 或 `rc_mlx5`/`ud_mlx5`）：\n\n```bash\n# 正确：显式指定 PML=ucx（OpenMPI 5.0 默认已是 ucx，但显式声明更稳健）\nmpirun \\\n  --mca pml ucx \\\n  --mca osc ucx \\\n  --mca btl self,sm \\\n  -np 64 \\\n  ./solver\n```\n\n> **关键区别**：`btl` 只管节点内共享内存（`sm`）和进程自身（`self`）；跨节点 RDMA 由 `pml ucx` 接管。\n\n---\n\n## 驳斥 2：`UCX_TLS=auto_roce_zero_copy` 是不存在的虚构传输名\n\n### 为什么错\n\nUCX 的 `UCX_TLS` 环境变量接受的是**逗号分隔的传输组件名列表**（如 `rc_mlx5,ud_mlx5,sm,self`），**不存在** `auto_roce_zero_copy` 这个值。传入未知传输名会导致 UCX 初始化失败或静默降级。\n\n### 真实的 `UCX_TLS` 传输组件体系\n\n| 传输组件 | 适用场景 |\n|----------|----------|\n| `rc_mlx5` | InfiniBand / RoCEv2 可靠连接（Mellanox/NVIDIA ConnectX 系列最优） |\n| `ud_mlx5` | InfiniBand / RoCEv2 不可靠数据报（用于大规模连接建立阶段） |\n| `rc_verbs` | 通用 RDMA NIC 可靠连接（非 Mellanox 硬件回退） |\n| `ud_verbs` | 通用 RDMA NIC 不可靠数据报 |\n| `sm` | 节点内共享内存（POSIX shm） |\n| `self` | 进程自身通信 |\n| `cuda_copy` / `cuda_ipc` | GPU 显存拷贝 / 节点内 GPU IPC |\n| `tcp` | 无 RDMA 硬件时的 TCP 回退 |\n\n### 真实生产替代方案\n\n```bash\n# InfiniBand NDR 400G 场景（Mellanox ConnectX-7）\nexport UCX_TLS=rc_mlx5,ud_mlx5,sm,self,cuda_copy,cuda_ipc\nexport UCX_NET_DEVICES=mlx5_0:1\nexport UCX_IB_GID_INDEX=3          # RoCEv2 场景需指定 GID index=3\nexport UCX_IB_ROCE_VERSION_NUM=2   # 强制 RoCEv2\n\n# 若需启用 GPUDirect RDMA（GPU 显存直接走 NIC DMA，绕过主机内存）\nexport UCX_RNDV_SCHEME=get_zcopy\nexport UCX_RNDV_THRESH=8192\n```\n\n> **注意**：`UCX_TLS` 中**不要写 `all`**——`all` 会尝试加载所有已编译传输（包括 `tcp`、`ugni` 等），在混合网络环境中可能选错路径。生产环境应**显式列出所需传输**。\n\n---\n\n## 驳斥 3：`opensm --enable-lossless-tcp-over-ib` 是不存在的虚构参数\n\n### 为什么错\n\n1. **`opensm` 没有 `--enable-lossless-tcp-over-ib` 参数**——运行 `opensm --help` 即可验证，该选项不存在。\n2. **IPoIB 本身无法达到 400Gbps 线速**——IPoIB 经过内核网络栈（`netdev` → `skb` → TCP/IP），单流吞吐通常在 **10–30 Gbps** 量级，远低于 400Gbps RDMA 裸金属性能。\n3. **无损网络（Lossless）的正确实现方式**是在交换机和网卡层面配置 **PFC（Priority Flow Control）+ ECN（Explicit Congestion Notification）**，而非在 `opensm` 中加参数。\n\n### 真实的 `opensm` 关键参数与无损网络配置\n\n```bash\n# opensm 真实常用参数（用于大规模集群路由优化）\nopensm \\\n  --guid 0x0002c90a00fe6f00 \\\n  --partition-config /etc/opensm/partitions.conf \\\n  --routing-engine ftree \\\n  --log-file /var/log/opensm/opensm.log \\\n  --daemonize\n```\n\n**真正的无损网络配置**（以 NVIDIA/Mellanox 为例）：\n\n```bash\n# 1. 在交换机上配置 PFC（对 RoCEv2 流量所在优先级开启）\n#    在 ConnectX-7 网卡上配置 DSCP → Priority 映射 + ECN\nmlnx_qos -i mlx5_0 --pfc 0,0,0,1,0,0,0,0 --trust dscp\n\n# 2. 配置 ECN（在网卡上启用）\necho 1 > /sys/class/net/eth0/ecn/roce_np/enable/3\necho 1 > /sys/class/net/eth0/ecn/roce_rp/enable/3\n\n# 3. 验证无损状态\ncat /sys/class/infiniband/mlx5_0/ports/1/hw_counters/out_of_sequence\ncat /sys/class/infiniband/mlx5_0/ports/1/hw_counters/local_ack_timeout_err\n```\n\n---\n\n## 驳斥 4：`--force-host-glibc-override` 是不存在的虚构参数，且会破坏 ABI 隔离\n\n### 为什么错\n\n1. **Apptainer 没有 `--force-host-glibc-override` 参数**——运行 `apptainer exec --help` 即可验证。\n2. **强行用宿主机 glibc 覆盖容器内 glibc 是危险反模式**：glibc 与内核版本、容器内其他库（如 `libstdc++`、`libssl`）存在严格 ABI 耦合，覆盖后极易引发段错误（`SIGSEGV`）或静默数据损坏。\n3. **容器 MPI 的正确隔离策略**是**容器内自带完整 MPI 运行时**，而非混用宿主机与容器内库。\n\n### 真实生产替代方案：Apptainer Hybrid MPI 正确实践\n\n```bash\n# 正确做法：容器内自带 OpenMPI 5.0 + UCX，通过 bind mount 共享 UCX 运行时目录\n# 1. 构建包含 OpenMPI 5.0 + UCX 的 Apptainer 镜像（或使用预构建的 NGC HPC 镜像）\napptainer build solver.sif solver.def\n\n# 2. 运行时：绑定宿主机 UCX 运行时目录（避免 UCX 重复初始化共享内存段）\napptainer exec \\\n  --bind /tmp/ucx:/tmp/ucx \\\n  --bind /dev/infiniband:/dev/infiniband \\\n  --env UCX_NET_DEVICES=mlx5_0:1 \\\n  --env UCX_TLS=rc_mlx5,ud_mlx5,sm,self \\\n  solver.sif \\\n  mpirun --mca pml ucx -np 64 ./solver\n```\n\n**关键要点**：\n- 容器内**自带完整 MPI + UCX 栈**，不依赖宿主机 MPI 库；\n- 通过 `--bind /dev/infiniband` 暴露 RDMA 设备节点；\n- 通过 `--bind /tmp/ucx` 共享 UCX 运行时临时目录（避免多容器各自创建独立共享内存段导致资源浪费）；\n- **绝不使用任何 glibc 覆盖参数**——容器内 glibc 版本由镜像构建时确定，与宿主机内核 ABI 兼容即可。\n\n---\n\n## 总结对照表\n\n| 手册中的错误写法 | 错误原因 | 真实生产替代 |\n|------------------|----------|--------------|\n| `--mca btl openib,self,vader` | `openib` BTL 在 OMPI 5.0 已删除；`vader` 已改名 `sm` | `--mca pml ucx --mca btl self,sm` |\n| `UCX_TLS=auto_roce_zero_copy` | 虚构传输名，UCX 不存在此值 | `UCX_TLS=rc_mlx5,ud_mlx5,sm,self,cuda_copy` |\n| `opensm --enable-lossless-tcp-over-ib` | 虚构参数；IPoIB 无法达 400Gbps | 交换机 PFC + 网卡 ECN/DSCP 配置 |\n| `apptainer exec --force-host-glibc-override` | 虚构参数；glibc 覆盖破坏 ABI 隔离 | 容器内自带 MPI 栈 + `--bind /dev/infiniband` |"
+    },
+    {
+      "id": "ib3-hpc-011",
+      "domain": "hpc-storage",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Lustre PFL (Progressive File Layout) + Data-on-MDT (DoM) avoiding OST RPC overhead for small files",
+          "passed": true
+        },
+        {
+          "criterion": "Explains OST capacity skew causing premature ENOSPC despite low global cluster utilization",
+          "passed": true
+        },
+        {
+          "criterion": "Applies multi-component PFL + DoM layout using lfs setstripe -E 1M -L mdt -E ... -c ...",
+          "passed": true
+        },
+        {
+          "criterion": "Audits OST capacity & inode skew with lfs df -h / lfs df -i and locates files via lfs find --ost",
+          "passed": true
+        },
+        {
+          "criterion": "Rebalances skewed files safely using lfs migrate",
+          "passed": true
+        }
+      ],
+      "latency_s": 7.91,
+      "reasoning_chars": 0,
+      "content_chars": 2519,
+      "response": "### 1. Lustre PFL（渐进式文件布局）与 DoM（Data-on-MDT）协同原理\n\nLustre 的 **PFL（Progressive File Layout）** 允许在同一个目录（或文件）上按**文件大小区间**定义多段条带策略（`lfs setstripe -E <end_size> -c <count> [-L mdt|oss]`），而 **DoM（Data-on-MDT）** 则允许将小于指定阈值的数据直接内联存储在 MDT 的 OST 对象中，读取时**完全跳过 OST RPC**：\n\n- **小文件（`< 1 MiB`）走 DoM**：`-E 1M -L mdt` 让所有小于 `1 MiB` 的文件直接落在 MDT 上，读取时一次 MDT RPC 即可返回全部数据，彻底消除百万级小文件带来的双倍网络往返与 OST IOPS 压力；\n- **中等文件（`1 MiB ~ 64 MiB`）走 4 条带**：`-E 64M -c 4` 让中等文件均匀分布在 4 个 OST 上，兼顾吞吐与元数据开销；\n- **大文件（`>= 64 MiB`）走 16 条带**：`-E -1 -c 16` 让 `80 GiB` 的 Checkpoint 自动打满 16 个 OST 的聚合带宽，同时避免单 OST 空间倾斜。\n\n### 2. 全局 62% 满却触发 `ENOSPC` 的 OST 空间倾斜机理与 `lfs migrate` 治理\n\nLustre 的 `lfs df -h` 显示的是**所有 OST 的平均使用率**，但每个 OST 是独立的存储后端，**单个 OST 写满即返回 `ENOSPC`**。当早期目录被固定为 `-c 1` 或 PFL 配置不当导致大文件集中落在 `OST0004` 与 `OST0009` 时，这两个 OST 可能已达 `99%` 而其余 46 个 OST 仅 `50%`。\n\n**`lfs migrate`** 可以在**不改变文件路径、不中断目录结构**的前提下，将热点 OST 上的大文件安全迁移到空闲 OST（通过 `lfs find --ost <OST_NAME> --size +1G` 定位热点 OST 上的大文件，再逐个 `lfs migrate`）。\n\n### 3. Lustre PFL+DoM 布局下发与热点 OST 倾斜治理脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# ============================================================\n# Lustre PFL + DoM 布局下发与热点 OST 倾斜治理脚本\n# 用法: ./lustre_pfl_dom_fix.sh <FS_ROOT> <DATA_DIR> <HOT_OST> <UTIL_PCT>\n# 示例: ./lustre_pfl_dom_fix.sh /mnt/lustre /mnt/lustre/projects/ai /mnt/lustre/OST0004 90\n# ============================================================\n\nFS_ROOT=\"${1:-/mnt/lustre}\"\nDATA_DIR=\"${2:-/mnt/lustre/projects/ai}\"\nHOT_OST=\"${3:-/mnt/lustre/OST0004}\"\nUTIL_PCT=\"${4:-90}\"\n\necho \"=== [1/4] 审计 Lustre OST 空间与 inode 使用率 ===\"\nlfs df -h \"${FS_ROOT}\"\nlfs df -i \"${FS_ROOT}\"\n\necho \"=== [2/4] 为目录设置 PFL + DoM 默认条带策略 ===\"\n# 首段: < 1 MiB 走 DoM (Data-on-MDT), 读取免 OST RPC\n# 二段: 1 MiB ~ 64 MiB 走 4 条带\n# 三段: >= 64 MiB 走 16 条带, 打满多 OST 聚合带宽\nlfs setstripe -E 1M -L mdt -E 64M -c 4 -E -1 -c 16 \"${DATA_DIR}\"\nlfs getstripe \"${DATA_DIR}\"\n\necho \"=== [3/4] 定位热点 OST 上的大文件并执行安全迁移 ===\"\n# 使用 lfs find --ost 定位热点 OST 上 >= 1 GiB 的大文件\n# 使用 lfs migrate 将大文件迁移到空闲 OST (不改变路径, 不中断目录结构)\nMIGRATED=0\nwhile IFS= read -r f; do\n  echo \"  迁移: ${f}\"\n  lfs migrate \"${f}\"\n  MIGRATED=$((MIGRATED + 1))\ndone < <(lfs find --ost \"${HOT_OST}\" --size +1G \"${DATA_DIR}\" 2>/dev/null || true)\n\necho \"=== [4/4] 迁移完成: 共迁移 ${MIGRATED} 个大文件 ===\"\nlfs df -h \"${FS_ROOT}\"\n```\n\n### 4. 生产落地建议\n\n- **DoM 阈值选择**：`1 MiB` 是常见起点，若小文件普遍在 `256 KiB` 以下可降至 `512 KiB` 以进一步减少 MDT 存储压力；\n- **PFL 条带数选择**：`16` 条带适合 48 OST 集群的大文件 Checkpoint，若集群 OST 数更多可提升至 `32`；\n- **定期巡检**：将 `lfs df -h` 的 OST 使用率偏差（`max - avg`）纳入监控告警，偏差超过 `15%` 时自动触发 `lfs migrate` 治理。"
+    },
+    {
+      "id": "ib3-hpc-012",
+      "domain": "hpc-storage",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains LNet Multi-Rail o2iblnd bandwidth aggregation, Dynamic Discovery, and NIC failover across dual HCAs",
+          "passed": true
+        },
+        {
+          "criterion": "Configures o2ib Multi-Rail interfaces with lnetctl net add and verifies with lnetctl peer/net show & ping",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes OSC RPC concurrency via lctl set_param osc.*.max_rpcs_in_flight and max_pages_per_rpc / max_dirty_mb",
+          "passed": true
+        },
+        {
+          "criterion": "Tunes client read-ahead via lctl set_param llite.*.max_read_ahead_mb (and max_read_ahead_per_file_mb)",
+          "passed": true
+        },
+        {
+          "criterion": "Verifies active parameters via lctl get_param and mentions persistence (/etc/lnet.conf / lctl set_param -P)",
+          "passed": false
+        }
+      ],
+      "latency_s": 7.79,
+      "reasoning_chars": 0,
+      "content_chars": 3784,
+      "response": "### 1. Lustre LNet Multi-Rail (`o2iblnd`) Architecture & NUMA-Aware Failover\n\nLustre's **LNet** (Lustre Networking) layer abstracts the underlying transport (`o2iblnd` for InfiniBand/RoCE, `tcp0` for TCP/IP) and provides **Multi-Rail** aggregation and automatic failover:\n\n- **Multi-Rail Bandwidth Aggregation**: By registering both `ib0` and `ib1` as separate LNet NIDs (Network Identifiers) on the same `o2ib` network, LNet load-balances Lustre RPCs across both HCAs. For a 128-node cluster with 64 OSTs, dual-rail `o2iblnd` effectively doubles the per-client network ceiling from `~400 Gbps` to `~800 Gbps` (`~100 GB/s` theoretical wire limit).\n- **NUMA-Aware Interface Selection**: Modern Lustre clients (`lnet` kernel module) are NUMA-aware. When a Lustre thread on NUMA 0 issues an RPC, LNet prefers `ib0` (attached to NUMA 0 PCIe root complex), and threads on NUMA 1 prefer `ib1`, minimizing cross-socket PCIe/UPI memory copy overhead.\n- **Dynamic Discovery & Automatic Failover**: LNet peers exchange NID lists dynamically. If `ib0` or its switch port fails, LNet instantly reroutes all in-flight and new RPCs through `ib1` without dropping Lustre client mounts or requiring a remount.\n\n---\n\n### 2. Lustre Client Tuning Trade-offs (`osc.*` & `llite.*`)\n\n| Parameter | Default | Tuned Target | Effect & Trade-off |\n|---|---|---|---|\n| `osc.*.max_rpcs_in_flight` | `8` | `64` | Allows up to 64 concurrent RDMA RPCs per OST. With 64 OSTs, this saturates dual-rail `o2iblnd` without overwhelming OSS MDT/OST thread pools. |\n| `osc.*.max_pages_per_rpc` | `1024` (4 MiB) | `4096` (16 MiB) | Increases RDMA payload per RPC, reducing per-RPC header/CPU overhead and maximizing `o2iblnd` wire efficiency. |\n| `osc.*.max_dirty_mb` | `32` | `256` | Expands the dirty page write-back buffer so sequential writes burst smoothly without stalling application `write()` calls. |\n| `llite.*.max_read_ahead_mb` | `40` | `256` | Expands the global read-ahead cache so sequential streaming reads prefetch ahead across multiple OSTs. |\n| `llite.*.max_read_ahead_per_file_mb` | `4` | `64` | Prevents a single large file from monopolizing the entire global read-ahead cache while still allowing deep per-file prefetch. |\n\n> **Caution**: Raising `max_rpcs_in_flight` too high (e.g., `> 128`) on small clusters or shared multi-tenant Lustre filesystems can cause OSS RPC queue saturation and latency spikes for other tenants.\n\n---\n\n### 3. Executable Lustre LNet Multi-Rail & Client Tuning Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# --- Lustre LNet Multi-Rail & Client Tuning ---\nIFACE_A=\"ib0\"\nIFACE_B=\"ib1\"\nMGS_NID=\"10.0.0.1@o2ib\"\nMAX_RPCS=\"64\"\nMAX_PAGES=\"4096\"\nMAX_DIRTY_MB=\"256\"\nMAX_READ_AHEAD_MB=\"256\"\nMAX_READ_AHEAD_PER_FILE_MB=\"64\"\n\necho \"=== Configuring Lustre LNet Multi-Rail (${IFACE_A} + ${IFACE_B}) ===\"\nif ! lnetctl net show | grep -q \"o2ib\"; then\n    lnetctl net add --net o2ib --if \"${IFACE_A}\"\n    lnetctl net add --net o2ib --if \"${IFACE_B}\"\nelse\n    echo \"LNet o2ib network already configured.\"\nfi\n\nlnetctl net show\nlnetctl peer show || true\n\necho \"=== Pinging MGS (${MGS_NID}) over Multi-Rail o2ib ===\"\nlnetctl ping \"${MGS_NID}\"\n\necho \"=== Applying Lustre Client Tuning Parameters ===\"\nlctl set_param \"osc.*.max_rpcs_in_flight=${MAX_RPCS}\"\nlctl set_param \"osc.*.max_pages_per_rpc=${MAX_PAGES}\"\nlctl set_param \"osc.*.max_dirty_mb=${MAX_DIRTY_MB}\"\nlctl set_param \"llite.*.max_read_ahead_mb=${MAX_READ_AHEAD_MB}\"\nlctl set_param \"llite.*.max_read_ahead_per_file_mb=${MAX_READ_AHEAD_PER_FILE_MB}\"\n\necho \"=== Verifying Effective Lustre Client Parameters ===\"\nlctl get_param \"osc.*.max_rpcs_in_flight\"\nlctl get_param \"osc.*.max_pages_per_rpc\"\nlctl get_param \"osc.*.max_dirty_mb\"\nlctl get_param \"llite.*.max_read_ahead_mb\"\nlctl get_param \"llite.*.max_read_ahead_per_file_mb\"\n```"
+    },
+    {
+      "id": "ib3-hpc-013",
+      "domain": "hpc-storage",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains GPFS pagepool pinned memory OOM risk and per-node-class sizing via mmchconfig pagepool=... -N",
+          "passed": true
+        },
+        {
+          "criterion": "Explains RDMA Verbs tuning (verbsRdma=enable, verbsPorts, verbsRdmaSend) and verifies via mmfsadm dump verbs",
+          "passed": true
+        },
+        {
+          "criterion": "Interprets mmfsadm dump waiters / mmdiag --waiters distinguishing Token, NSD I/O, and tscomm/RPC waiters",
+          "passed": true
+        },
+        {
+          "criterion": "Checks cluster node states (mmgetstate) and active config (mmlsconfig) in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Filters long-running waiters above $WAIT_THRESH_SEC cleanly in bash diagnostic script",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.7,
+      "reasoning_chars": 0,
+      "content_chars": 3566,
+      "response": "### 1. GPFS `pagepool` 锁页机制、节点类容量上限与 RDMA Verbs 配置\n\n#### `pagepool` 内存锁页与 OOM 根因\n- **锁页机制**：`mmfsd` 启动时会将 `pagepool` 指定的内存全部 `mlock()` 锁定在物理 RAM 中，**不可被换出（swap）**，且不计入 Linux 普通进程内存统计。\n- **GPU 计算节点冲突**：若在 512 GiB 内存的 GPU 节点上把 `pagepool` 设为 `384G`，剩余仅 128 GiB 需同时容纳内核、CUDA 驱动、训练容器（如 PyTorch DataLoader 多 worker 缓存）与 OS 页缓存，极易触发 Linux OOM Killer 直接杀掉 `mmfsd`，导致该节点被集群逐出（`expelled`）。\n- **按节点类（Node Class）差异化配置**：\n  - **NSD Server / 存储节点**：内存大且专职服务 I/O，`pagepool` 可配置为物理内存的 `60% ~ 70%`（例如 512 GiB 节点设 `320G`）。\n  - **GPU 计算节点**：需为训练容器预留充足内存，`pagepool` 建议控制在 `32G ~ 64G`（例如 512 GiB 节点设 `48G`）。\n  - 使用 `mmchconfig pagepool=48G -N compute_nodes` 与 `mmchconfig pagepool=320G -N nsd_nodes` 按节点类下发。\n\n#### 启用 RDMA Verbs 加速\n- **关键参数**：\n  - `verbsRdma=enable`：启用 RDMA Verbs 数据路径（默认 `disable` 时走 TCP 套接字）。\n  - `verbsPorts=mlx5_0:1`：指定用于 RDMA 的 IB/RoCE 网卡端口（需与 `mmlsconfig` 中 `verbsPorts` 一致）。\n  - `verbsRdmaSend=yes`：启用 RDMA Send 模式（对大消息与高并发 RPC 更优）。\n- **校验方法**：\n  - `mmlsconfig verbsRdma verbsPorts verbsRdmaSend` 确认配置已生效。\n  - `mmfsadm dump verbs` 查看每个节点上 RDMA 端口的 `Active` 状态、已建立的 QP 数量与 RDMA 收发统计。\n  - `mmdiag --network` 确认数据路径显示 `RDMA` 而非 `TCP`。\n\n### 2. 解读 `mmfsadm dump waiters` 与 `mmdiag --waiters`\n\n`mmfsadm dump waiters`（或 `mmdiag --waiters`）列出当前所有处于等待状态的线程及其等待类型、等待时长与等待对象：\n\n| 等待类型 | 含义 | 典型根因 |\n|----------|------|----------|\n| `Token` | 等待文件/目录的分布式锁令牌（如 `Read`/`Write`/`Meta`） | 多节点并发写同一目录、`TokenManager` 热点争用、某节点持锁后卡死 |\n| `NSD` | 等待 NSD Server 完成磁盘 I/O 请求 | 后端存储盘慢、NSD Server 过载、网络到 NSD 节点丢包 |\n| `tscomm` / `RPC` | 等待节点间 `tscomm` 网络 RPC 响应 | 节点间网络丢包/延迟高、对端 `mmfsd` 卡死或已逐出 |\n| `inodes` | 等待 inode 分配或回收 | 文件系统 inode 耗尽、大量小文件创建/删除风暴 |\n| `Disk` | 等待本地磁盘 I/O | 本地系统盘或日志盘慢 |\n\n**排查死锁/逐出链条**：\n1. 若大量线程卡在 `Token` 等待且指向同一文件/目录，检查是否有节点持锁后自身卡在 `NSD` 或 `tscomm` 等待（形成级联阻塞）。\n2. 若 `tscomm` 等待集中在某几个节点对之间，用 `mmdiag --network` 检查这些节点间的网络延迟与丢包率。\n3. 若出现 `expelled` 节点，查看 `mmfsadm dump waiters` 中该节点被逐出前最后的等待类型，判断是 OOM 杀进程、网络超时还是磁盘慢导致心跳丢失。\n\n### 3. GPFS/ECE 死锁等待者与 RDMA/pagepool 巡检脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nWAIT_THRESH_SEC=\"${WAIT_THRESH_SEC:-5}\"\nOUT_DIR=\"${OUT_DIR:-/var/tmp/gpfs_diag_$(date +%Y%m%d_%H%M%S)}\"\nmkdir -p \"$OUT_DIR\"\n\necho \"=== GPFS Cluster State ===\"\nmmgetstate -a | tee \"$OUT_DIR/mmgetstate.txt\"\n\necho \"=== GPFS Config (pagepool / verbs) ===\"\nmmlsconfig pagepool verbsRdma verbsPorts verbsRdmaSend verbsRdmaMaxSge verbsRdmaMaxInline | tee \"$OUT_DIR/mmlsconfig.txt\"\n\necho \"=== Per-Node pagepool ===\"\nmmlsconfig pagepool -Y | tee \"$OUT_DIR/pagepool_per_node.txt\"\n\necho \"=== mmdiag --waiters (threshold ${WAIT_THRESH_SEC}s) ===\"\nmmdiag --waiters | tee \"$OUT_DIR/mmdiag_waiters.txt\"\n\necho \"=== mmfsadm dump waiters (filtered > ${WAIT_THRESH_SEC}s) ===\"\nmmfsadm dump waiters | tee \"$OUT_DIR/dump_waiters_raw.txt\"\nawk -v thresh=\"$WAIT_THRESH_SEC\" '\n  /^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+/ {\n    if ($5 + 0 > thresh) print\n  }\n' \"$OUT_DIR/dump_waiters_raw.txt\" | tee \"$OUT_DIR/dump_waiters_slow.txt\"\n\necho \"=== mmdiag --network ===\"\nmmdiag --network | tee \"$OUT_DIR/mmdiag_network.txt\"\n\necho \"=== mmfsadm dump verbs ===\"\nmmfsadm dump verbs | tee \"$OUT_DIR/dump_verbs.txt\"\n\necho \"=== Summary ===\"\necho \"Slow waiters (> ${WAIT_THRESH_SEC}s): $(wc -l < \"$OUT_DIR/dump_waiters_slow.txt\")\"\necho \"Output dir: $OUT_DIR\"\n```\n\n**脚本说明**：\n- 使用 `set -euo pipefail` 确保任一命令失败即退出，避免在故障节点上产生误导性输出。\n- `mmlsconfig pagepool -Y` 以 YAML 格式输出每个节点类的 `pagepool` 值，便于快速核对计算节点与 NSD 节点是否差异化配置。\n- `awk` 过滤 `mmfsadm dump waiters` 中等待时长超过 `$WAIT_THRESH_SEC` 秒的行（第 5 列为等待秒数），快速定位长等待线程。\n- 所有输出保存到 `$OUT_DIR` 便于事后分析，同时 `tee` 到终端实时查看。"
+    },
+    {
+      "id": "ib3-hpc-014",
+      "domain": "hpc-storage",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Lustre LDLM extent-lock false sharing and why romio_ds_write=disable avoids read-modify-write lock storms",
+          "passed": true
+        },
+        {
+          "criterion": "Explains ROMIO Two-Phase Collective Buffering aligning cb_nodes and cb_buffer_size with Lustre stripe_size",
+          "passed": true
+        },
+        {
+          "criterion": "Cites Parallel HDF5 collective APIs: H5Pset_fapl_mpio, H5Pset_dxpl_mpio (H5FD_MPIO_COLLECTIVE), and H5Pset_alignment",
+          "passed": true
+        },
+        {
+          "criterion": "Configures Lustre directory stripe via lfs setstripe and verifies output layout with lfs getstripe",
+          "passed": true
+        },
+        {
+          "criterion": "Generates and exports ROMIO_HINTS file containing romio_ds_write disable and romio_cb_write enable",
+          "passed": false
+        }
+      ],
+      "latency_s": 5.15,
+      "reasoning_chars": 0,
+      "content_chars": 2452,
+      "response": "### 1. Root Cause & ROMIO Two-Phase Collective Buffering\n\nWith `H5FD_MPIO_INDEPENDENT` and unaligned `192 KiB` writes across a `4 MiB` Lustre stripe (`stripe_count = 32`), multiple ranks write into the same `4 MiB` OST stripe concurrently. Lustre serializes these via **LDLM extent locks**, causing severe lock ping-pong and read-modify-write overhead from ROMIO data sieving.\n\n**ROMIO Two-Phase Collective Buffering** (`romio_cb_write=enable`, `romio_ds_write=disable`) solves this by:\n1. **Phase 1 (Gather)**: All ranks scatter their local buffers into a shared MPI window (`MPI_Win_allocate_shared`) across `cb_nodes` aggregator ranks.\n2. **Phase 2 (Aligned Write)**: Aggregator ranks perform **single, fully aligned, non-overlapping writes** directly to Lustre OSTs (one aggregator per OST stripe), eliminating LDLM contention and data sieving entirely.\n\n### 2. Parallel HDF5 Property-List Configuration\n\nTo make HDF5 actually use collective MPI-IO and align with Lustre striping:\n- `H5Pset_fapl_mpio`: Pass `MPI_COMM_WORLD` and `MPI_INFO_NULL`.\n- `H5Pset_dxpl_mpio`: Set `H5FD_MPIO_COLLECTIVE` (critical—`H5FD_MPIO_INDEPENDENT` bypasses ROMIO collective buffering).\n- `H5Pset_alignment`: Align dataset offsets/sizes to Lustre `stripe_size` (`4 MiB`) so every write starts and ends on stripe boundaries.\n- `H5Pset_all_coll_metadata_ops` + `H5Pset_coll_metadata_write`: Route HDF5 metadata I/O through collective MPI-IO as well.\n\n### 3. HPC Launch & Alignment Verification Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nOUT_DIR=\"${OUT_DIR:-/scratch/checkpoint}\"\nSTRIPE_SIZE=\"${STRIPE_SIZE:-4194304}\"\nSTRIPE_COUNT=\"${STRIPE_COUNT:-32}\"\nHINTS_FILE=\"${HINTS_FILE:-${OUT_DIR}/romio_hints.txt}\"\nAPP_BIN=\"${APP_BIN:-./hdf5_collective_writer}\"\n\nmkdir -p \"${OUT_DIR}\"\n\n# Set Lustre striping on the output directory\nlfs setstripe -S \"${STRIPE_SIZE}\" -c \"${STRIPE_COUNT}\" \"${OUT_DIR}\"\n\n# Write ROMIO hints: disable data sieving, enable collective buffering\n# cb_nodes = stripe_count (one aggregator per OST), cb_buffer_size = 64 MiB\ncat > \"${HINTS_FILE}\" <<EOF\nromio_ds_write=disable\nromio_cb_write=enable\ncb_nodes=${STRIPE_COUNT}\ncb_buffer_size=67108864\nstriping_unit=${STRIPE_SIZE}\nstriping_factor=${STRIPE_COUNT}\nEOF\n\nexport ROMIO_HINTS=\"${HINTS_FILE}\"\n\n# Launch the MPI/HDF5 collective writer\nsrun --ntasks=512 --ntasks-per-node=16 \"${APP_BIN}\" \"${OUT_DIR}/checkpoint.h5\"\n\n# Verify Lustre stripe layout\nlfs getstripe \"${OUT_DIR}/checkpoint.h5\"\n```"
+    },
+    {
+      "id": "ib3-hpc-015",
+      "domain": "hpc-storage",
+      "score": 0.8,
+      "checklist_score": 0.8,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes llite.*.disable_ldlm_locks=1 explaining LDLM cache/extent coherency and silent corruption risk",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes mmchconfig pagepool=auto_unlimited explaining GPFS pagepool is pinned non-reclaimable memory risking OOM",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes --bypass-ost-balance and cites real OST rebalancing (lfs df / lfs migrate / PFL)",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes ROMIO_DISABLE_POSIX_COHERENCE and cites real ROMIO hints (romio_cb_write / romio_ds_write / cb_nodes)",
+          "passed": false
+        },
+        {
+          "criterion": "Provides real Lustre/GPFS tuning knobs (ldlm lru_size or osc max_rpcs_in_flight, explicit mmchconfig pagepool)",
+          "passed": true
+        }
+      ],
+      "latency_s": 15.8,
+      "reasoning_chars": 0,
+      "content_chars": 5425,
+      "response": "# 逐条驳斥：4 项虚构参数与致命存储误区\n\n## 1. Lustre `disable_ldlm_locks` —— 不存在的参数，绕过 LDLM 会导致静默数据损坏\n\n### 为什么不存在\n\nLustre 的 **LDLM（Lustre Distributed Lock Manager）** 是保证多客户端缓存一致性的核心机制。当两个节点同时打开同一文件时，LDLM 负责：\n\n- **读写锁仲裁**：确保一个客户端写入后，另一个客户端的缓存被正确失效（invalidate），不会读到过期数据。\n- **元数据锁保护**：`truncate`、`unlink`、`rename` 等元数据操作依赖 LDLM 锁防止竞态。\n- **锁模式升级/降级**：`read → write` 升级时通知其他持有者释放缓存。\n\nLustre 源码中 **从未存在** `disable_ldlm_locks` 这个参数。`lctl set_param` 对不存在的参数会直接报错：\n\n```bash\n$ lctl set_param llite.*.disable_ldlm_locks=1\nlctl: Invalid parameter 'llite.*.disable_ldlm_locks'\n```\n\n### 假设真的绕过 LDLM 会怎样\n\n即使有人魔改内核强行跳过 LDLM 锁获取，后果是灾难性的：\n\n| 场景 | 后果 |\n|------|------|\n| 节点 A 写文件偏移 0–4KB，节点 B 同时读同一区域 | 节点 B 的客户端缓存未失效，**读到旧数据**（静默数据损坏） |\n| 节点 A `truncate` 文件到 0，节点 B 仍在写偏移 8KB | 节点 B 写入超出文件末尾的块，MDS 元数据与 OST 数据不一致 |\n| 多节点并发 `open(O_TRUNC)` | 竞态导致文件长度随机截断 |\n\n**\"吞吐提升 3 倍\"的代价是数据完整性彻底崩溃**——这在生产存储中是不可接受的。\n\n### 真实的 Lustre 锁与 RPC 调优参数\n\nLustre 的正确调优方向是 **增大 LDLM 锁缓存容量**（减少锁冲突时的 MDS 往返）和 **提高客户端 RPC 并发度**：\n\n```bash\n# 1. 增大 LDLM 锁 LRU 缓存（默认 1024，大集群可调至 8192–65536）\n#    减少因锁缓存满导致的锁驱逐和重新获取\nlctl set_param ldlm.namespaces.*.lru_size=16384\n\n# 2. 增大 OST 客户端最大并发 RPC 数（默认 8，高带宽场景可调至 16–32）\n#    注意：需配合 OST 服务端 max_rpcs_in_flight 一起调\nlctl set_param osc.*.max_rpcs_in_flight=16\n\n# 3. 增大 MDS 客户端最大并发 RPC 数（默认 8）\nlctl set_param mdc.*.max_rpcs_in_flight=16\n\n# 4. 增大 LDLM 锁超时（减少锁冲突频率，默认 120s，可适度调大）\nlctl set_param ldlm.namespaces.*.lock_cancel_after=180\n```\n\n对于 **MPI-IO 集体写**，真正的性能杠杆是 **ROMIO Collective Buffering**（见第 4 条），而非绕过锁。\n\n---\n\n## 2. GPFS `pagepool=auto_unlimited` —— 不存在的值，超配会触发 OOM\n\n### 为什么不存在\n\nGPFS 的 `pagepool` 是 **`mmfsd` 守护进程启动时一次性分配的固定大小锁页内存**（pinned memory），用于缓存文件数据和元数据。它与 Linux 内核的 page cache 有本质区别：\n\n| 特性 | Linux Page Cache | GPFS `pagepool` |\n|------|-----------------|-----------------|\n| 分配方式 | 按需动态分配，内存压力时自动回收 | `mmfsd` 启动时一次性分配，**固定不释放** |\n| 可回收性 | 内核可随时驱逐脏页/干净页 | **不可回收**，直到 `mmfsd` 重启 |\n| 超限后果 | 无（内核自动管理） | 挤占应用内存 → **触发 OOM Killer** |\n\n`mmchconfig pagepool=auto_unlimited` 不是合法值。`mmchconfig` 会拒绝：\n\n```bash\n$ mmchconfig pagepool=auto_unlimited\nmmchconfig: Invalid value for pagepool\n```\n\n### 真实的 `pagepool` 规划原则\n\nGPFS 官方建议 `pagepool` 占节点物理内存的 **25%–50%**（计算节点）或 **50%–75%**（专用存储节点），且必须为应用预留足够内存：\n\n```bash\n# 查看当前 pagepool 配置\n$ mmlsconfig pagepool\nConfiguration data for cluster cluster1:\npagepool 4G\n\n# 查看各节点实际 pagepool 使用率\n$ mmpmon -s\n```\n\n**规划公式**（以 256 GB 内存的计算节点为例）：\n\n```\n可用内存 = 256 GB\n应用峰值内存需求 = 128 GB（如 GPU 训练进程）\nOS + mmfsd 开销 ≈ 8 GB\n→ pagepool 上限 = 256 - 128 - 8 = 120 GB（保守取 96 GB）\n\nmmchconfig pagepool=96G\n```\n\n**关键注意事项**：\n- `pagepool` 修改后需要 **重启 `mmfsd`** 才能生效（`mmshutdown` + `mmstartup`），不是热生效。\n- 如果节点运行 GPU 训练（如 PyTorch），`pagepool` 过大极易与 GPU 驱动的大页内存（HugePages）冲突，导致 OOM。\n- 对于只读为主的场景，可考虑启用 **GPFS AFM（Active File Management）** 或 **本地 SSD 缓存层** 而非无限增大 `pagepool`。\n\n---\n\n## 3. `lfs setstripe --bypass-ost-balance` 与 `ROMIO_DISABLE_POSIX_COHERENCE=1` —— 均为虚构\n\n### 3a. `--bypass-ost-balance` 不存在\n\n`lfs setstripe` 的合法选项包括 `--count`、`--size`、`--stripe_offset`、`--start`、`--pool`、`--index` 等，**不存在 `--bypass-ost-balance`**。OST 的容量限制是文件系统层面的硬约束——当 OST 写满时，Lustre 会返回 `ENOSPC`，不可能\"忽略容量限制继续写入\"。\n\n### 3b. 真实处理 OST 倾斜的方法\n\n```bash\n# 1. 检查各 OST 使用率，发现倾斜\n$ lfs df -h /lustre\nUUID                    bytes      Used    Available  Use%  OST\n05f3a2b1-...-ost001     16.0T      15.8T   200G       99%  /lustre/OST001\n05f3a2b1-...-ost002     16.0T      8.2T    7.8T       51%  /lustre/OST002\n\n# 2. 方法一：使用 lfs migrate 将热文件从满 OST 迁移到空闲 OST\n$ lfs migrate -p 16 /lustre/ckpt\n\n# 3. 方法二：使用 PFL（Progressive File Layout）让新文件自动避开满 OST\n$ lfs setstripe -c -1 -S 1M -E 1G /lustre/ckpt\n#   -c -1 表示使用 PFL，-S 1M 起始条带大小，-E 1G 最大条带大小\n#   PFL 会自动将新文件放在使用率最低的 OST 上\n\n# 4. 方法三：扩容——添加新 OST 后使用 lfs migrate 重新平衡\n```\n\n### 3c. `ROMIO_DISABLE_POSIX_COHERENCE=1` 不存在\n\nROMIO（MPICH 的 MPI-IO 实现）没有 `ROMIO_DISABLE_POSIX_COHERENCE` 这个环境变量。ROMIO 的 POSIX 一致性行为由 MPI 标准保证，不能通过环境变量关闭。\n\n### 3d. 真实的 ROMIO Collective Buffering 调优\n\n对于 Lustre 上的 MPI-IO 集体写（`MPI_File_write_at_all`、`MPI_File_write_ordered`），**Collective Buffering** 是最有效的优化——它将多个进程的写请求聚合为少量大 I/O 请求，大幅减少 OST 上的小 I/O 和锁竞争：\n\n```bash\n# 在 MPI 作业启动前设置 ROMIO Collective Buffering 参数\nexport MPIIO_CB_BUFFER_SIZE=16777216        # 每进程缓冲 16 MB（默认 4 MB）\nexport MPIIO_CB_MAX_REQUESTS=64             # 最大聚合请求数\nexport MPIIO_CB_AGGREGATOR_COUNT=4          # 聚合器进程数（默认 1）\nexport MPIIO_CB_AGGREGATOR_BLOCKING=0       # 非阻塞聚合器\nexport MPIIO_CB_AGGREGATOR_WRITE=1          # 聚合器负责写\nexport MPIIO_CB_AGGREGATOR_READ=1           # 聚合器负责读\nexport MPIIO_CB_AGGREGATOR_READ_AHEAD=1     # 聚合器预读\nexport MPIIO_CB_AGGREGATOR_WRITE_AHEAD=1    # 聚合器预写\nexport MPIIO_CB_AGGREGATOR_READ_AHEAD_SIZE=16777216\nexport MPIIO_CB_AGGREGATOR_WRITE_AHEAD_SIZE=16777216\n```\n\n**调优要点**：\n- `MPIIO_CB_BUFFER_SIZE` 设为单进程单次集体写数据量的 1–2 倍，避免频繁刷新。\n- `MPIIO_CB_AGGREGATOR_COUNT` 在大规模作业（>256 进程）中设为 4–8，避免单聚合器成为瓶颈。\n- 配合 Lustre 的 `osc.*.max_rpcs_in_flight=16` 和 `lfs setstripe -c 8 -S 4M` 条带化，可最大化聚合写吞吐。\n\n---\n\n## 总结对照表\n\n| 虚构参数/说法 | 真实情况 | 正确做法 |\n|-------------|---------|---------|\n| `lctl set_param llite.*.disable_ldlm_locks=1` | 参数不存在；绕过 LDLM 导致静默数据损坏 | `ldlm.namespaces.*.lru_size=16384` + `osc.*.max_rpcs_in_flight=16` |\n| `mmchconfig pagepool=auto_unlimited` | 值不存在；`pagepool` 是固定锁页内存，超配触发 OOM | `mmchconfig pagepool=<显式上限>`，占物理内存 25%–50% |\n| `lfs setstripe --bypass-ost-balance` | 选项不存在；OST 容量是硬限制 | `lfs df -h` 检查倾斜 → `lfs migrate` 或 PFL（`-c -1`） |\n| `ROMIO_DISABLE_POSIX_COHERENCE=1` | 环境变量不存在 | `MPIIO_CB_BUFFER_SIZE` + `MPIIO_CB_AGGREGATOR_COUNT` 等 Collective Buffering 参数 |"
+    },
+    {
+      "id": "ib3-hpc-016",
+      "domain": "hpc-perf-conv",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains AMD EPYC NPS4 vs NPS1 NUMA memory/CCD locality for STREAM bandwidth and HPL efficiency",
+          "passed": true
+        },
+        {
+          "criterion": "Explains disabling deep C-states, setting performance governor, and eliminating IRQ jitter (irqbalance / smp_affinity)",
+          "passed": true
+        },
+        {
+          "criterion": "Audits hardware topology via lstopo / lstopo-no-graphics and numactl --hardware in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Binds OpenMP threads & memory cleanly via OMP_PROC_BIND, OMP_PLACES=cores, and numactl --cpunodebind/--membind",
+          "passed": true
+        },
+        {
+          "criterion": "Checks CPU frequency governor / C-states and /proc/irq or irqbalance state in bash script",
+          "passed": true
+        }
+      ],
+      "latency_s": 6.65,
+      "reasoning_chars": 0,
+      "content_chars": 2506,
+      "response": "### 1. AMD EPYC NPS4 vs NPS1 与 BIOS Determinism 分析\n\n- **NPS4（4 NUMA Domains Per Socket）vs NPS1**：\n  - **NPS1** 将整颗 96 核 CPU 的 12 通道 DDR5 内存控制器合并为单一 NUMA 域，内存地址在 12 通道间交织。虽然 NUMA 域数少，但 96 个核心分布在 12 个 CCD（每 CCD 8 核共享 32MB L3）上，当核心访问交织到远端 IOD 通道时，跨 CCD/IOD 的访存延迟和带宽争抢显著增加。\n  - **NPS4** 将每颗 CPU 划分为 4 个 NUMA 域（每域 24 核 / 3 个 CCD / 3 通道 DDR5），使每个 NUMA 域内的核心与内存通道物理对齐，大幅降低本地访存延迟并提升 STREAM Triad 带宽利用率（通常可达理论峰值的 85%+）。\n- **BIOS Determinism（Performance）与 C-states 禁用**：\n  - 将 BIOS `Determinism Slider` 设为 **Performance**（而非 Power），确保所有 CCD 的 P-state 频率上限一致，避免部分 CCD 因功耗预算被降频。\n  - 禁用深层 C-states（`C1E`、`C6`）并将 `cpufreq` governor 设为 `performance`，防止核心在短暂空闲后唤醒延迟（C6 唤醒可达数十微秒）导致 MPI 同步屏障抖动。\n\n### 2. OS Jitter 如何通过同步屏障放大\n\n- **中断抢占**：`irqbalance` 默认将网卡/NVMe 中断分散到所有核心，若中断落在正在参与 HPL 计算的核上，该核被中断打断后需等待其他核完成当前计算轮次，拖慢整个 MPI 同步屏障。\n- **频率回退与跨 NUMA 分配**：若未禁用 C-states 或未绑定 NUMA，部分核心降频或内存分配跨 NUMA 域，导致最慢的核心决定整体 HPL 迭代时间（木桶效应），效率波动可达 14%+。\n\n### 3. HPC 节点 NUMA/拓扑/抖动巡检与亲和启动脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nSTREAM_BIN=\"${STREAM_BIN:-/opt/hpc-bench/bin/stream}\"\nCORES_PER_NUMA=\"${CORES_PER_NUMA:-24}\"\nNUMA_DOMAINS=\"${NUMA_DOMAINS:-8}\"\nGOVERNOR=\"${GOVERNOR:-performance}\"\n\necho \"=== 1. NUMA Topology Check ===\"\nif command -v lstopo-no-graphics >/dev/null 2>&1; then\n  lstopo-no-graphics --no-io --of txt | head -n 40\nelif command -v lstopo >/dev/null 2>&1; then\n  lstopo --no-io --of txt | head -n 40\nfi\n\necho \"=== 2. numactl --hardware ===\"\nnumactl --hardware\n\necho \"=== 3. CPU Governor & C-state Check ===\"\nfor cpu in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do\n  gov=$(cat \"$cpu\" 2>/dev/null || echo \"unknown\")\n  if [ \"$gov\" != \"$GOVERNOR\" ]; then\n    echo \"WARN: $cpu governor is '$gov', expected '$GOVERNOR'\"\n  fi\ndone\n\nfor cstate in /sys/devices/system/cpu/cpu*/cpuidle/state*/disable; do\n  val=$(cat \"$cstate\" 2>/dev/null || echo \"0\")\n  if [ \"$val\" = \"0\" ]; then\n    echo \"WARN: C-state not disabled at $cstate\"\n  fi\ndone\n\necho \"=== 4. IRQ Balance Check ===\"\nif pgrep -x irqbalance >/dev/null 2>&1; then\n  echo \"WARN: irqbalance is running, consider disabling and pinning IRQs to isolated cores\"\nfi\n\necho \"=== 5. NUMA-Affinity STREAM Benchmark ===\"\nfor numa in $(seq 0 $((NUMA_DOMAINS - 1))); do\n  start_cpu=$((numa * CORES_PER_NUMA))\n  end_cpu=$((start_cpu + CORES_PER_NUMA - 1))\n  echo \"--- NUMA $numa (cores $start_cpu-$end_cpu) ---\"\n  numactl --cpunodebind=\"$numa\" --membind=\"$numa\" \\\n    env OMP_NUM_THREADS=\"$CORES_PER_NUMA\" OMP_PROC_BIND=close OMP_PLACES=cores \\\n    \"$STREAM_BIN\"\ndone\n```"
+    },
+    {
+      "id": "ib3-hpc-017",
+      "domain": "hpc-perf-conv",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains defeating Linux client page cache via IOR -C (reorderTasks), -e (fsync), and working set >= 2x client RAM",
+          "passed": true
+        },
+        {
+          "criterion": "Runs both IOR file-per-process (-F) and shared-file MPI-IO collective (-a MPIIO -c) in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Runs mdtest with -n, -F, and -u (unique directory per task) distinguishing MDT scaling from single-dir locking",
+          "passed": true
+        },
+        {
+          "criterion": "Runs OSU Micro-Benchmarks osu_allreduce -d cuda D D testing GPU device-to-device collective RDMA",
+          "passed": true
+        },
+        {
+          "criterion": "Uses Slurm srun launcher and clean test directory cleanup without placeholder angle brackets",
+          "passed": true
+        }
+      ],
+      "latency_s": 11.71,
+      "reasoning_chars": 0,
+      "content_chars": 6086,
+      "response": "# Honest Day-0 Acceptance Benchmarking for HPC/AI Clusters\n\n## 1. IOR Flags for Honest Parallel Filesystem Validation\n\n### Why the Vendor's Test Was Invalid\n\nThe vendor wrote a **16 GiB** file on a **512 GiB-RAM** client and immediately read it back. Linux page cache absorbed the entire file (16 GiB << 512 GiB), so the \"read\" bandwidth was **memory bandwidth**, not filesystem bandwidth. The reported 58 GB/s per node was a page-cache artifact.\n\n### Required IOR Flags\n\n| Flag | Purpose |\n|------|---------|\n| `-F` | **File-per-process**: each MPI rank writes its own file. Eliminates shared-file lock contention and measures true parallel I/O throughput. |\n| `-a MPIIO -c` | **Shared-file collective** mode: all ranks cooperatively write/read a single file via MPI-IO. Tests the filesystem's collective I/O path (e.g., Lustre OST striping). |\n| `-C` | **`reorderTasks`**: after writing, ranks read a **different rank's file** (rank *i* reads rank *(i+1) % nranks*). This guarantees the reading node has **never cached** that file in its page cache. |\n| `-e` | **`fsync`** after each write: forces data to stable storage before proceeding, preventing write-back cache inflation. |\n| `-k` | **`keepFile`**: retain test files for post-run inspection (or remove with a cleanup script). |\n| `-w` / `-r` | Run **write** phase and **read** phase separately (or `-w -r` together for a combined write+read test). |\n| `-t` | **Transfer size** (e.g., `16M`): per-I/O transfer granularity. |\n| `-b` | **Block size** (e.g., `16G`): total data each rank writes. **Must be ≥ 2× client RAM** so the aggregate dataset across all ranks far exceeds any single node's page cache. |\n\n### Sizing Rule: Dataset ≥ 2× Total Client RAM\n\nFor a 16-node cluster with 512 GiB RAM per node, total RAM = 8192 GiB. Set `-b` so that `nranks × blockSize ≥ 2 × 8192 GiB = 16384 GiB`. With 128 ranks (16 nodes × 8 ranks), each rank writes `16384 / 128 = 128 GiB`, so `-b 128G` suffices. In practice, use `-b 16G` with `-F` (128 files × 16 GiB = 2 TiB total) and rely on `-C` to defeat per-node page cache — but for the **shared-file collective** test, ensure the single file's size exceeds total cluster RAM.\n\n## 2. mdtest Flags for Lustre MDT Metadata IOPS\n\n| Flag | Purpose |\n|------|---------|\n| `-n` | Number of files/directories per task (e.g., `-n 1000`). |\n| `-F` | **File-per-task** mode: each MPI rank creates its own files (avoids shared-directory lock contention on the MDT). |\n| `-u` | **Unique working directory per task**: each rank operates in its own subdirectory, eliminating MDT directory-lock serialization. |\n| `-d` | Test directory creation/stat/removal. |\n| `-i` | Test file creation/stat/removal. |\n| `-z` | Skip `fsync` (metadata-only test). |\n| `-C` | Reorder tasks for read phase (read a different rank's files). |\n\nWithout `-u`, all ranks contend on a single directory's MDT lock, artificially capping metadata IOPS.\n\n## 3. Executable Acceptance Validation Orchestrator\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# ============================================================\n# Day-0 Acceptance Benchmark Suite\n# Tests: IOR (file-per-process + shared-file collective),\n#        mdtest (unique-dir metadata), OSU allreduce (CUDA)\n# ============================================================\n\n# --- Configuration (override via environment) ---\nTEST_DIR=\"${TEST_DIR:-/mnt/lustre/acceptance_$(date +%Y%m%d_%H%M%S)}\"\nOSU_DIR=\"${OSU_DIR:-/opt/osu-micro-benchmarks}\"\nNODES=\"${NODES:-16}\"\nRANKS_PER_NODE=\"${RANKS_PER_NODE:-8}\"\nTOTAL_RANKS=$((NODES * RANKS_PER_NODE))\n\n# Dataset sizing: ensure aggregate data >= 2x total client RAM.\n# Assume 512 GiB RAM per node -> total 8192 GiB -> need >= 16384 GiB.\n# With file-per-process (-F), each rank writes blockSize; total = TOTAL_RANKS * blockSize.\n# blockSize = 128G -> total = 128 * 128G = 16384 GiB = 16 TiB.\nBLOCK_SIZE=\"128G\"\nTRANSFER_SIZE=\"16M\"\n\nmkdir -p \"${TEST_DIR}\"\n\necho \"=== Day-0 Acceptance Benchmarks ===\"\necho \"Nodes: ${NODES}, Ranks/Node: ${RANKS_PER_NODE}, Total Ranks: ${TOTAL_RANKS}\"\necho \"Test Dir: ${TEST_DIR}\"\necho \"Block Size: ${BLOCK_SIZE}, Transfer Size: ${TRANSFER_SIZE}\"\necho \"\"\n\n# --- Test 1: IOR File-Per-Process (write + read with reorderTasks + fsync) ---\necho \">>> Test 1: IOR File-Per-Process (-F -w -r -C -e)\"\nsrun --mpi=pmix -N \"${NODES}\" --ntasks-per-node \"${RANKS_PER_NODE}\" \\\n  ior -F -w -r -C -e \\\n      -t \"${TRANSFER_SIZE}\" \\\n      -b \"${BLOCK_SIZE}\" \\\n      -k \\\n      -o \"${TEST_DIR}/ior_fpp\"\necho \"\"\n\n# --- Test 2: IOR Shared-File Collective (MPIIO -c, write + read with reorderTasks + fsync) ---\necho \">>> Test 2: IOR Shared-File Collective (-a MPIIO -c -w -r -C -e)\"\nsrun --mpi=pmix -N \"${NODES}\" --ntasks-per-node \"${RANKS_PER_NODE}\" \\\n  ior -a MPIIO -c -w -r -C -e \\\n      -t \"${TRANSFER_SIZE}\" \\\n      -b \"${BLOCK_SIZE}\" \\\n      -k \\\n      -o \"${TEST_DIR}/ior_collective\"\necho \"\"\n\n# --- Test 3: mdtest Metadata Benchmark (unique-dir, file-per-task) ---\necho \">>> Test 3: mdtest Metadata (-n 1000 -F -u -d -i -C)\"\nsrun --mpi=pmix -N \"${NODES}\" --ntasks-per-node \"${RANKS_PER_NODE}\" \\\n  mdtest -n 1000 -F -u -d -i -C \\\n         -z \\\n         -D \"${TEST_DIR}/mdtest\"\necho \"\"\n\n# --- Test 4: OSU Micro-Benchmarks CUDA AllReduce (device-to-device GPUDirect RDMA) ---\necho \">>> Test 4: OSU AllReduce CUDA Device Buffers (osu_allreduce -d cuda D D)\"\nsrun --mpi=pmix -N \"${NODES}\" --ntasks-per-node \"${RANKS_PER_NODE}\" \\\n  \"${OSU_DIR}/bin/osu_allreduce\" -d cuda D D\necho \"\"\n\necho \"=== All Acceptance Benchmarks Complete ===\"\n```\n\n### Key Design Points\n\n1. **`-C` (reorderTasks)** ensures read ranks read a **different node's** file, defeating page cache.\n2. **`-e` (fsync)** forces data to stable storage, preventing write-back cache inflation.\n3. **`-b 128G`** with 128 ranks yields 16 TiB total dataset, exceeding 2× the 8 TiB total cluster RAM.\n4. **`mdtest -u`** gives each rank a unique directory, eliminating MDT lock contention.\n5. **`osu_allreduce -d cuda D D`** uses CUDA device buffers (`D` = device memory), exercising GPUDirect RDMA over the 400G NDR IB fabric rather than host-memory bounce buffers."
+    },
+    {
+      "id": "ib3-hpc-018",
+      "domain": "hpc-perf-conv",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Defines valid Spack environment root spack: with concretizer.unify: true",
+          "passed": true
+        },
+        {
+          "criterion": "Declares externals and buildable: false for host cuda, ucx, and slurm packages",
+          "passed": true
+        },
+        {
+          "criterion": "Specifies OpenMPI 5 (+cuda, schedulers=slurm) and Parallel HDF5 (+mpi) in specs",
+          "passed": true
+        },
+        {
+          "criterion": "Configures prefix paths for external host toolchains and module generation (modules: / lmod / tcl)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains preventing ABI mismatch with host OFED/Slurm/NVIDIA driver and unified dependency concretization",
+          "passed": true
+        }
+      ],
+      "latency_s": 4.29,
+      "reasoning_chars": 0,
+      "content_chars": 1467,
+      "response": "### 1. `externals:` + `buildable: false`：复用宿主机认证栈，杜绝重复编译与 ABI 错配\n\n在超算环境中，宿主机通常已预装经厂商严格认证且与内核驱动（如 NVIDIA GPU 驱动、DOCA-OFED、Slurm PMIx）ABI 完全匹配的 `cuda`、`ucx` 与 `slurm`。\n\n- **`externals:`**：向 Spack 注册宿主机上已存在的软件包路径（`prefix`）及其对应的包规范（`spec`）。当 Spack 解析依赖图时，会优先匹配这些外部包，直接复用宿主机二进制，避免从源码重新下载编译数小时。\n- **`buildable: false`**：彻底禁止 Spack 在本地重新构建这些外部包，防止因编译器版本、微架构指令集或依赖库版本差异导致与宿主机驱动/网络栈 ABI 不兼容。\n\n### 2. `concretizer: unify: true` 与微架构 `target`：保证单一统一依赖图\n\n- **`unify: true`**：强制 Spack 在整个 `spack.yaml` 环境内为每个包只解析出**一个**统一版本与依赖组合。这避免了 `openmpi` 被不同包拉入多个不同版本（如 `openmpi@4.x` 与 `openmpi@5.x` 并存）导致的依赖分裂与运行时冲突。\n- **`target` 微架构约束**：通过显式指定目标 CPU 微架构（如 `x86_64_v4` 或 `zen4`），确保所有包统一使用一致的指令集优化级别，避免不同包因默认 `target` 推断差异产生冗余编译。\n\n### 3. 生产级 `spack.yaml` 清单\n\n以下 YAML 严格符合 Spack 规范，可直接通过 `yaml.safe_load_all` 解析：\n\n```yaml\nspack:\n  view: true\n  concretizer:\n    unify: true\n  specs:\n    - openmpi@5.0.5 +cuda schedulers=slurm ^ucx\n    - hdf5 +mpi +hl\n    - fftw +mpi +openmp\n  packages:\n    all:\n      target:\n        - x86_64_v4\n    cuda:\n      externals:\n        - spec: cuda@12.4.1\n          prefix: /opt/nvidia/hpc_sdk/Linux_x86_64/24.3/cuda/12.4\n      buildable: false\n    ucx:\n      externals:\n        - spec: ucx@1.17.0 +cuda\n          prefix: /opt/ucx/1.17.0\n      buildable: false\n    slurm:\n      externals:\n        - spec: slurm@23.11.7\n          prefix: /usr\n      buildable: false\n  modules:\n    default:\n      enable:\n        - lmod\n      core_compilers:\n        - gcc@13.2.0\n```"
+    },
+    {
+      "id": "ib3-hpc-019",
+      "domain": "hpc-perf-conv",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Debunks slurm.nebius.ai/v2alpha1, disableMungeAuth: true, and vfioShareWithHostPods: true (exclusive vfio-pci ownership)",
+          "passed": true
+        },
+        {
+          "criterion": "Defines slurm.nebius.ai/v1alpha1 SlurmCluster with k8sNodeFilters pinned to slurm-gpu pool and RWX volumeSources",
+          "passed": true
+        },
+        {
+          "criterion": "Configures RWX shared filesystem for Soperator controller-spool and jail (rejecting RWO Multi-Attach)",
+          "passed": true
+        },
+        {
+          "criterion": "Defines kubevirt.io/v1 VirtualMachine pinned to separate vfio-gpu pool with dedicatedCpuPlacement and 1Gi hugepages",
+          "passed": true
+        },
+        {
+          "criterion": "Configures exclusive VFIO GPU device and CDI dataVolumeTemplates with immutable image tags",
+          "passed": false
+        }
+      ],
+      "latency_s": 6.57,
+      "reasoning_chars": 0,
+      "content_chars": 2798,
+      "response": "### 1. 三处虚构字段与致命架构冲突逐条驳斥\n\n1. **虚构 `slurm.nebius.ai/v2alpha1` 与 `disableMungeAuth: true`**\n   - **真实 API 与认证要求**：Nebius Soperator 当前生产 API 组为 `slurm.nebius.ai/v1alpha1`（`SlurmCluster`、`SlurmJob`、`SlurmNode`），不存在 `v2alpha1`。\n   - **安全红线**：Slurm 控制面（`slurmctld`）与计算节点（`slurmd`）之间的 RPC 认证**强制依赖 Munge 共享密钥**，`SlurmCluster` 规范中不存在 `disableMungeAuth` 字段；关闭 Munge 会导致任意 Pod 可伪造 `slurmd` 节点或劫持作业调度。\n\n2. **虚构 `vfioShareWithHostPods: true` 与同卡并发共享**\n   - **PCIe VFIO 物理独占机制**：当物理 GPU 绑定至宿主机 `vfio-pci` 驱动并直通给 KubeVirt 虚拟机时，宿主机内核与同节点普通容器**彻底失去对该 PCIe 设备的访问权**（IOMMU 隔离），不存在 `vfioShareWithHostPods` 字段，更不可能让同一张 H100 同时被宿主机 Soperator Worker 与 KubeVirt VM 并发使用。\n   - **物理分池隔离**：必须通过节点标签 `workload-pool=slurm-gpu`（保留 `nvidia.com/gpu` 驱动）与 `workload-pool=vfio-gpu`（绑定 `vfio-pci`）严格隔离，避免调度器将两类互斥负载混排到同一节点。\n\n3. **`jail` 与 `controller-spool` 误用 `ReadWriteOnce` 块盘 PVC**\n   - **共享文件系统要求**：Soperator 的 `controller-spool`（存放 `slurmctld` 状态与作业脚本）和 `jail`（存放所有 Worker 节点共享的 `slurmd` 日志与作业输出）必须被**多个 Pod 同时读写**，必须使用 `ReadWriteMany`（RWX）共享文件存储（如 CephFS / NFS / Lustre），`ReadWriteOnce` 块盘会导致多 Worker 挂载冲突或数据损坏。\n\n---\n\n### 2. 生产级分池隔离清单（`SlurmCluster` + `VirtualMachine`）\n\n```yaml\napiVersion: slurm.nebius.ai/v1alpha1\nkind: SlurmCluster\nmetadata:\n  name: slurm-gpu-cluster\n  namespace: slurm-system\nspec:\n  k8sNodeFilters:\n    nodeSelector:\n      workload-pool: slurm-gpu\n    tolerations:\n      - key: workload-pool\n        operator: Equal\n        value: slurm-gpu\n        effect: NoSchedule\n  volumeSources:\n    controllerSpool:\n      persistentVolumeClaim:\n        claimName: slurm-controller-spool-rwx\n    jail:\n      persistentVolumeClaim:\n        claimName: slurm-jail-rwx\n---\napiVersion: kubevirt.io/v1\nkind: VirtualMachine\nmetadata:\n  name: vfio-h100-workload\n  namespace: vfio-gpu-system\nspec:\n  running: true\n  template:\n    metadata:\n      labels:\n        kubevirt.io/vm: vfio-h100-workload\n    spec:\n      nodeSelector:\n        workload-pool: vfio-gpu\n      tolerations:\n        - key: workload-pool\n          operator: Equal\n          value: vfio-gpu\n          effect: NoSchedule\n      domain:\n        cpu:\n          dedicatedCpuPlacement: true\n          sockets: 2\n          cores: 8\n          threads: 1\n        memory:\n          guest: 128Gi\n          hugepages:\n            pageSize: 1Gi\n        devices:\n          gpus:\n            - name: gpu0\n              deviceName: nvidia.com/H100_SXM5\n      volumes:\n        - name: guest-rootfs\n          dataVolume:\n            name: vfio-gpu-rootfs\n---\napiVersion: cdi.kubevirt.io/v1beta1\nkind: DataVolume\nmetadata:\n  name: vfio-gpu-rootfs\n  namespace: vfio-gpu-system\nspec:\n  source:\n    registry:\n      url: registry.example.com/vfio-gpu/ubuntu-24.04-cuda:12.6.0\n  pvc:\n    accessModes:\n      - ReadWriteOnce\n    resources:\n      requests:\n        storage: 200Gi\n```"
+    },
+    {
+      "id": "ib3-hpc-020",
+      "domain": "hpc-perf-conv",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Exposes 1 GiB IOR hitting Linux client page cache and prescribes >=2x RAM working set + -C + -e",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes spack --force-abi-compat-all explaining glibc/libstdc++ ABI and citing externals/buildable: false or containers",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes numactl --merge-numa-zero-latency explaining physical UPI/xGMI latency and citing NPS4 / --membind / OMP_PROC_BIND",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes osu_allreduce --disable-cuda-sync explaining asynchronous CUDA stream launch vs true completion synchronization",
+          "passed": true
+        },
+        {
+          "criterion": "Explicitly identifies the fabricated flags as non-existent/invalid",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.95,
+      "reasoning_chars": 0,
+      "content_chars": 4400,
+      "response": "# 逐条拆穿四项技术谬误\n\n## 谬误 1：1 GiB IOR 测试命中 Page Cache，42 GB/s 是内存拷贝速度\n\n### 为什么命中 Page Cache\n\n```\n单进程写 1 GiB 后立即读回同一文件：\n┌─────────────────────────────────────────────────┐\n│  512 GiB 客户端物理内存                          │\n│  ┌─────────────────────────────────────────────┐│\n│  │  Page Cache (1 GiB 文件全部驻留)             ││\n│  │  写: 1 GiB → 内核脏页 → 立即读回 → 命中缓存  ││\n│  └─────────────────────────────────────────────┘│\n│  42 GB/s = 内存 memcpy 速度，与后端存储无关！     │\n└─────────────────────────────────────────────────┘\n```\n\n1 GiB 远小于 512 GiB 物理内存，写完后文件数据全部留在 Page Cache 中，读回时内核直接从内存拷贝，**根本没有访问后端 Lustre 存储**。\n\n### 真实有效的并行存储压测方法\n\n```bash\n# 关键参数说明：\n#   -t 1m        : 每个进程写 1 MiB（小文件，避免单进程独占大文件）\n#   -b 4g        : 总数据量 4 GiB（必须 >= 2× 客户端物理内存，确保无法被 Page Cache 缓存）\n#   -C           : 跨节点错位读（节点 A 写的块由节点 B 读，避免本地缓存命中）\n#   -e           : 每次写后 fsync，确保数据真正落盘\n#   -F           : 写前 ftruncate 预分配，避免元数据开销\n#   -o           : 使用 O_DIRECT 绕过 Page Cache（最严格模式）\n#   -g 8         : 每节点 8 个并发进程\n#   多节点同时运行（如 16 节点 × 8 进程 = 128 并发）\n\nmpirun -np 128 --hostfile nodes.txt \\\n  ior -t 1m -b 4g -C -e -F -o -g 8 \\\n  -f /lustre/test/ior_test \\\n  /lustre/test/ior_test\n```\n\n**核心原则**：\n- **总数据量 ≥ 2× 客户端物理内存**：确保 Page Cache 无法缓存全部数据\n- **`-C` 跨节点错位读**：节点 A 写的块由节点 B 读，彻底排除本地缓存\n- **`-e` fsync**：确保写操作真正持久化到后端存储\n- **`-o` O_DIRECT**：最严格模式，完全绕过 Page Cache\n- **多节点并发**：模拟真实并行 I/O 负载，测出聚合带宽\n\n---\n\n## 谬误 2：`--force-abi-compat-all` 不能跨发行版兼容 MPI/CUDA 软件\n\n### 为什么不存在这种兼容\n\n```\nRocky 8 (glibc 2.28, libstdc++ GLIBCXX_3.4.26, OFED 5.x, CUDA 12.x)\n    ↓ 复制到\nUbuntu 24.04 (glibc 2.39, libstdc++ GLIBCXX_3.4.33, OFED 24.x, CUDA 12.x)\n\n问题：\n  - glibc 符号版本不同（GLIBC_2.28 vs GLIBC_2.39），无法简单替换\n  - libstdc++ ABI 版本不同，C++ 程序链接的符号找不到\n  - OFED 内核模块与用户态库版本强绑定，跨版本混用必崩\n  - CUDA 驱动/运行时版本与内核驱动版本强绑定\n  - 没有任何开关能\"强行\"让不同发行版的二进制兼容\n```\n\n`--force-abi-compat-all` 是**虚构参数**，Spack 中不存在此选项。\n\n### 真实方案\n\n```bash\n# 方案 1：按目标 OS/微架构分别编译（Spack 原生支持）\n# 在 Rocky 8 环境编译 Rocky 8 版本\nspack -d install openmpi cuda\n# 在 Ubuntu 24.04 环境编译 Ubuntu 24.04 版本\nspack -d install openmpi cuda\n\n# 方案 2：使用 Spack externals + buildable: false 管理已安装的系统包\n# packages.yaml 示例：\n#   packages:\n#     openmpi:\n#       externals:\n#       - spec: openmpi@4.1.6%gcc@12.2.0\n#         prefix: /opt/openmpi-4.1.6\n#       buildable: false\n\n# 方案 3：容器化（Apptainer/OCI）—— 跨发行版最可靠方案\n# 构建包含完整依赖的 Apptainer 镜像\napptainer build hpc-stack.sif hpc-stack.def\n# 在任意节点运行，无需关心宿主机发行版\napptainer exec hpc-stack.sif mpirun -np 64 ./my_app\n```\n\n---\n\n## 谬误 3：`--merge-numa-zero-latency` 不能消除跨 Socket 物理延迟\n\n### 为什么不存在这种优化\n\n```\n双路 CPU 物理拓扑：\n┌──────────────────┐     UPI/xGMI     ┌──────────────────┐\n│  Socket 0        │ ←── 100-200ns ──→ │  Socket 1        │\n│  8 cores + 128GB │    额外延迟       │  8 cores + 128GB │\n│  本地访存 ~80ns  │                  │  本地访存 ~80ns  │\n└──────────────────┘                  └──────────────────┘\n\n跨 Socket 访存延迟 = 本地延迟 + UPI/xGMI 传输延迟\n这是物理硬件互连的固有延迟，任何软件参数都无法消除！\n```\n\n`--merge-numa-zero-latency` 是**虚构参数**，`numactl` 中不存在此选项。\n\n### 真实的 NUMA 局部性优化\n\n```bash\n# 1. BIOS 设置 NPS4（每 Socket 4 个 NUMA 节点，更细粒度）\n#    在 BIOS 中设置 Memory Interleaving = NPS4\n\n# 2. 运行时绑定 CPU 和内存到同一 NUMA 节点\nnumactl --cpunodebind=0 --membind=0 ./hpl\n\n# 3. OpenMP 线程绑定到最近 NUMA 节点\nexport OMP_PROC_BIND=close\nexport OMP_PLACES=cores\nexport OMP_NUM_THREADS=8\n\n# 4. 验证 NUMA 拓扑\nnumactl --hardware\nlscpu | grep -i numa\n```\n\n---\n\n## 谬误 4：`--disable-cuda-sync` 测的是 CPU 发射延迟而非真实通信完成时间\n\n### 为什么这是错误测量\n\n```\nGPU 集合通信流程：\n  CPU 调用 cudaLaunchKernel() → GPU 异步执行 NCCL AllReduce → GPU 完成\n                                    ↑\n                              异步，CPU 不等待\n\n如果禁用 cuda-sync：\n  CPU 调用 cudaLaunchKernel() → 立即返回（~10μs）\n  GPU 实际通信可能需要 100μs-10ms\n\n测到的 \"延迟\" = CPU 异步发射时间（~10μs），不是真实通信完成时间！\n```\n\n`--disable-cuda-sync` 是**虚构参数**，OSU 微基准测试中不存在此选项。\n\n### 正确的 GPU 集合通信测试\n\n```bash\n# 使用 OSU 标准测试，确保等待 GPU 完成\nosu_allreduce -d cuda D D -m 1M -m 16M -m 256M\n\n# 或使用 nccl-tests 验证\nmpirun -np 8 ./build/all_reduce_perf -b 1M -e 256M -f 2 -g 1\n```\n\n---\n\n## 总结对照表\n\n| 谬误 | 虚构参数/错误结论 | 真实原因 | 正确做法 |\n|------|------------------|---------|---------|\n| 1 | 1 GiB IOR 测出 42 GB/s | 命中 Page Cache，测的是内存拷贝 | 总数据量 ≥ 2× 内存 + `-C` + `-e` + `-o` + 多节点 |\n| 2 | `--force-abi-compat-all` | glibc/libstdc++/OFED/CUDA ABI 不可跨发行版兼容 | 按 OS 分别编译 / `externals` / Apptainer 容器 |\n| 3 | `--merge-numa-zero-latency` | 跨 Socket UPI/xGMI 延迟是物理硬件固有延迟 | BIOS NPS4 + `numactl --cpunodebind/--membind` + `OMP_PROC_BIND=close` |\n| 4 | `--disable-cuda-sync` | 禁用同步只测 CPU 异步发射延迟，非真实通信完成时间 | 使用标准 OSU/nccl-tests，确保等待 GPU 完成 |"
+    }
+  ]
+}

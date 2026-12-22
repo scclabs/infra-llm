@@ -6,12 +6,12 @@
 [![Hugging Face Model](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Infra--LLM--Qwen4--35B--A3B-yellow)](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B)
 [![Hugging Face LoRA](https://img.shields.io/badge/%F0%9F%A4%97%20LoRA-r96%20(631%20MB)-orange)](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA)
 
-## Open-Source Weights (Apache-2.0)
+## Open-Source Weights (Apache-2.0 — Standalone Zero-RAG Parametric Release)
 
 | Artifact | Hugging Face Repo | Size | Description |
 | --- | --- | :---: | --- |
-| **Full Merged BF16 Weights** | [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B) | `105.8 GiB` (33 shards) | Ready to serve directly with Day-0 `vLLM` (`TP=4`, `~215 tok/s` on 4× RTX 5090) |
-| **Standalone Combined LoRA** | [`scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA) | `631 MB` (`r=96, alpha=192`) | Exact BF16 combination of Stage A RFT + Stage B RLVR-DPO on top of `Qwen/Qwen4-35B-A3B` |
+| **Full Merged BF16 Weights (`v4.0` Champion)** | [`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B) | `104.2 GiB` (17 shards) | Standalone zero-RAG parametric champion (`91.42%` across 100 tasks, `82/82 = 100%` exec pass); Day-0 `vLLM TP=4` ready (`~215 tok/s` on 4× RTX 5090; `v2.0` archived on tag `v2.0`) |
+| **Standalone Combined LoRA (`v2.0` Archive)** | [`scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA) | `631 MB` (`r=96, alpha=192`) | Compact v2 LoRA adapter on top of `Qwen/Qwen4-35B-A3B` |
 
 ## Mission
 
@@ -67,31 +67,31 @@ infra-llm/
 └── eval/                      # Benchmark rubric & scoring methodology
 ```
 
-## Results (80 Held-Out Tasks: InfraBench v1 + 10-Domain InfraBench v2 Extra-40)
+## Results (100 Held-Out Tasks — PURE BARE WEIGHTS, ZERO RAG!)
 
-Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`modeldock` + `datadock` + `imgbuild` + `training` + `infersvc` + `workspace`) while fixing & shipping **12 upstream platform PRs** across 5 `scclabs/*` repos (and achieving a **10× training speedup** by moving Qwen4's 39 GiB PLE mmap cache from GPFS to `/dev/shm` tmpfs):
+Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`modeldock` + `datadock` + `imgbuild` + `training` + `infersvc` + `workspace`) while fixing & shipping **12 upstream platform PRs** across 5 `scclabs/*` repos (achieving **10× training speedup** via `/dev/shm` tmpfs PLE caching and **`-4.50 GiB` peak VRAM savings** via custom `_ChunkedCrossEntropySum` autograd):
 
-| Model / Variant (`vLLM TP=4, max_tokens=6144`) | InfraBench v1 (40) | InfraBench v2 (40, 10 Domains) | **80-Task Combined** | Exec Pass (66) | Avg Latency |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| Gemini 4 Carbon (Blind Teacher Ceiling) | **97.2%** (`32/32`) | — | — | `32/32` (`100.0%`) | — |
-| Base `Qwen/Qwen4-35B-A3B` (Zero-shot) | `76.8%` (`17/32`) | `74.4%` (`24/34`) | **`75.6%`** | `41/66` (`62.1%`) | `35.7s` |
-| Base `Qwen/Qwen4-35B-A3B` + Hybrid BM25 RAG | — | `82.6%` (`27/34`) | — | `27/34` (`79.4%`) | `40.7s` |
-| M4b `Infra-LLM v2` (Dual-Mode RFT + RLVR-DPO) | `88.6%` (`27/32`)† | `81.5%` (`32/34`) | `85.1%` | `59/66` (`89.4%`) | `18.0s` |
-| M4b `Infra-LLM v2` + Hybrid BM25 RAG | — | `86.5%` (`31/34`) | — | `31/34` (`91.2%`) | `14.7s` |
-| **M5 `Infra-LLM v3` (10-Domain CPT + Dual-Mode RFT)** | **`94.0%` (+17.2)** | **`82.8%` (+8.4)** | **`88.4%` (+12.8)** | **`63/66` (`95.5%`)** | **`14.4s`** |
-| **M5 `Infra-LLM v3` + Hybrid BM25 RAG (`3,419` chunks)** | **`96.5%` (+19.7)** | **`88.7%` (+14.3)** | **`92.6%` (+17.0)** | **`65/66` (`98.5%`)** | **`10.2s` (3.5×)** |
+| Model / Variant (`vLLM TP=4, max_tokens=6144`, **ZERO RAG**) | InfraBench v1 (40) | InfraBench v2 Extra-40 (10 Domains) | InfraBench-HPC 20 (Slurm/IB/Lustre) | **100-Task Bare Avg** | Exec Pass (82) | Avg Latency |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Gemini 4 Carbon (Blind Teacher Ceiling) | **97.2%** (`32/32`) | — | — | — | `32/32` (`100.0%`) | — |
+| Base `Qwen/Qwen4-35B-A3B` (Zero-shot) | `76.8%` (`17/32`) | `74.4%` (`24/34`) | `79.8%` (`10/16`) | **`76.44%`** | `51/82` (`62.2%`) | `35.7s` |
+| M5 `Infra-LLM v3` (10-Domain CPT + RFT, Bare) | `94.0%` (`31/32`) | `82.8%` (`32/34`) | `93.8%` (`16/16`) | `89.49%` | `79/82` (`96.3%`) | `14.4s` |
+| M6 `Infra-LLM v4` Stage B (Deep CPT `r=256` + RFT `r=96`, Bare) | `92.3%` (`31/32`) | `82.1%` (`34/34`) | `92.0%` (`16/16`) | `88.16%` | `81/82` (`98.8%`) | `7.7s` |
+| M6 `Infra-LLM v4` Soup-55/45 (`0.55×v4B + 0.45×v3B`, Bare) | `93.7%` (`30/32`) | `84.8%` (`33/34`) | `94.2%` (`16/16`) | `90.24%` | `79/82` (`96.3%`) | `11.1s` |
+| **M6 `Infra-LLM v4` Champion (Stage C High-Margin RLVR-DPO, Bare)** | **`95.3%` (`32/32`)** | **`86.1%` (`34/34`)** | **`94.4%` (`16/16`)** | **`91.42%` (+14.98)** | **`82/82` (`100.0%`!)** | **`9.4s` (3.8×)** |
 
-- **Within `0.7` points of Gemini 4 Carbon (`96.5%` vs `97.2%`)** on InfraBench v1 (`100.0%` Go/IaC tied, `98.8%` K8s Ops tied, **`98.8% vs 96.4%` Linux/Storage/eBPF beating Carbon!**), with **`65/66 (98.5%)`** deterministic executable pass across all 80 tasks.
-- See [`experiments/README.md`](experiments/README.md) and [`experiments/log/2026-12-21-005-m5-infra-llm-v3.md`](experiments/log/2026-12-21-005-m5-infra-llm-v3.md) for full 10-domain curves, `/dev/shm` PLE root-cause analysis, and Stage C RLVR-DPO ablation.
+- **100% Perfect Executable Code Pass (`82/82`) across all 100 tasks with ZERO RAG**: `32/32` on InfraBench v1, `34/34` on InfraBench v2 Extra-40, and `16/16` on InfraBench-HPC 20 (`gofmt -e`, `yaml.safe_load_all`, `bash -n`, `json`).
+- **Deep Parametric Knowledge + Supercomputing HPC Mastery**: `InfraBench v1 95.3%` (within `1.9 pp` of Gemini 4 Carbon `97.2%`, `infra-dev-go-iac 100.0%`, `k8s-ops 96.8%`, `linux-ebpf 95.2%`), `InfraBench v2 86.05%` (`+3.22 pp` bare gain over v3), and `InfraBench-HPC 20 94.4%` (`hpc-slurm 97.6%`, `hpc-perf-conv 97.6%`, `hpc-fabric-mpi 91.2%`, `hpc-storage 91.2%`).
+- See [`experiments/README.md`](experiments/README.md) and [`experiments/log/2026-12-22-006-m6-infra-llm-v4.md`](experiments/log/2026-12-22-006-m6-infra-llm-v4.md) for the complete training curves, `_ChunkedCrossEntropySum` `-4.50 GiB` VRAM optimization, Model Soup analysis, and Stage C RLVR-DPO ablations.
 
-## Live Dual-Model Serving & Hybrid RAG Side-by-Side Arena (`bz1-dev1`)
+## Live Dual-Model Serving & Side-by-Side Arena (`bz1-dev1`)
 
-Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelDock `v1`) and **Final `Infra-LLM v3`** (4× RTX 5090, PVC merged checkpoint) are deployed simultaneously on `bz1-dev1` with **official Day-0 `vLLM` Qwen4 (`TP=4`, FlashInfer GDN + TRT-LLM Fused MoE + Pinned Host-RAM PLE/Engram Offload + Prefix Caching + `--reasoning-parser=qwen4`)** at **~215 tok/s per model (~433 tok/s aggregate, 19× faster than eager Transformers)** alongside an interactive side-by-side comparison Web Arena with live **3,419-chunk Hybrid BM25 RAG (`📚 知识库`)** ([`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
+Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelDock `v1`) and **Final `Infra-LLM v4` Champion** (4× RTX 5090, pure bare weights — zero RAG required) are deployed simultaneously on `bz1-dev1` with **official Day-0 `vLLM` Qwen4 (`TP=4`, FlashInfer GDN + TRT-LLM Fused MoE + Pinned Host-RAM PLE/Engram Offload + Prefix Caching + `--reasoning-parser=qwen4`)** at **~215 tok/s per model (~433 tok/s aggregate, 19× faster than eager Transformers)** alongside the interactive side-by-side comparison Web Arena with optional privacy-sanitized live Web Search (`🌐 联网搜索`, [`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
 
 | Service | URL (`agentgateway` HTTPS, `*.dev1.bz1.paratera.com` TLS) | `InferenceService` / Backend |
 | --- | --- | --- |
-| **Side-by-Side Comparison Arena (Web UI)** | `https://infra-llm-arena.dev1.bz1.paratera.com:2233` | `Deployment/infra-llm-arena` + `HTTPRoute/infra-llm-arena` (Hybrid BM25 RAG + resumable SSE + local history) |
-| **Final `Infra-LLM v3` OpenAI API** | `https://infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b`) | `InferenceService/qwen4-35b-a3b-eval` ([`01g-vllm-final-serve.yaml`](platform/infersvc/01g-vllm-final-serve.yaml), vLLM TP=4) |
+| **Side-by-Side Comparison Arena (Web UI)** | `https://infra-llm-arena.dev1.bz1.paratera.com:2233` | `Deployment/infra-llm-arena` + `HTTPRoute/infra-llm-arena` (Zero-RAG default + optional live web search + resumable SSE) |
+| **Final `Infra-LLM v4` OpenAI API** | `https://infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b`) | `InferenceService/qwen4-35b-a3b-eval` ([`01g-vllm-final-serve.yaml`](platform/infersvc/01g-vllm-final-serve.yaml), vLLM TP=4) |
 | **Base `Qwen/Qwen4-35B-A3B` OpenAI API** | `https://infra-llm-base.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen4-35b-a3b-base`) | `InferenceService/qwen4-35b-a3b-base` ([`01h-vllm-base-serve.yaml`](platform/infersvc/01h-vllm-base-serve.yaml), vLLM TP=4) |
 
 ## Roadmap
@@ -101,7 +101,8 @@ Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelDock `v1`) and **Final `I
 - [x] **M2: Eval Harness & Baselines** — Built 40 held-out production InfraBench v1 tasks (32 executable); scored Gemini 4 Carbon (`97.2%`) vs. Base `Qwen/Qwen4-35B-A3B` (`67.3%`) live via `infersvc` + `agentgateway`.
 - [x] **M3: Grounded CoT Data Pipeline & SFT v1** — Synthesized & sandbox-verified Carbon CoT trajectories, optimized 8×5090 FSDP2 LoRA training **4.6×** (`11m 23s`, `eval_loss 0.9772`), merged `105 GiB` weights, and scored **74.8%** (`+7.5`, checklist `89.0%`).
 - [x] **M4: On-Policy Verifiable RLVR & Dual-Mode Post-Training** — Fixed `PLAT-014` (`scclabs/training#118` `v0.11.2`), diagnosed `<think></think>` dual-mode mismatch, published DataDock `v4` (`558` train / `42` val), trained Dual-Mode RFT (`eval_loss 0.9136`) + Anchored On-Policy RLVR-DPO (`TrainTask/rlvr-v2-dualmode-qwen4-8gpu`), and reached **88.6%** (`27/32` exec pass).
-- [x] **M5: Live Serving & Open Release** — Deployed `Infra-LLM v2` + Base side-by-side on `bz1-dev1` via official Day-0 `vLLM Qwen4 TP=4` (`~215 tok/s`, Web Arena), published full merged BF16 weights ([`scclabs/Infra-LLM-Qwen4-35B-A3B`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B)) and standalone `r=96` LoRA ([`scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA`](https://huggingface.co/scclabs/Infra-LLM-Qwen4-35B-A3B-LoRA)) under Apache-2.0 on Hugging Face, plus all recipes, eval traces, and 12 upstream `scclabs` platform PRs.
+- [x] **M5: Infra-LLM v3 & Live Web Arena** — 10-Domain CPT (`r=128`) + Dual-Mode RFT (`r=64`), `/dev/shm` PLE 10× speedup, live Hybrid BM25 RAG + privacy-sanitized federated Web Search (`88.4%` bare / `92.6%` +RAG across 80 tasks).
+- [x] **M6: Infra-LLM v4 (Pure Parametric Zero-RAG Champion + Deep HPC Mastery)** — DataDock `v6` (`5,187` CPT chunks ≈ `5.76M` tok incl. 1,298 HPC + Cilium/Spiderpool/R2W + `3,276` dual-mode RFT trajectories), custom `_ChunkedCrossEntropySum` (`-4.50 GiB` VRAM), Deep CPT (`r=256`, 3 ep) + Active-Reading RFT (`r=96`, 3 ep, `eval_loss 0.8191`) + 55/45 Model Soup + High-Margin On-Policy RLVR-DPO; **reaches `91.42%` across all 100 tasks (`v1 95.3%`, `v2 86.05%`, `HPC-20 94.4%`) with `82/82 = 100.0%` executable pass rate and ZERO RAG**, live on `bz1-dev1` and published as `v4.0` on Hugging Face.
 
 ## Quick Commands
 

@@ -18,6 +18,9 @@ venv/
 data/processed/*.jsonl
 data/v3/*.jsonl
 data/v3/packaged/*.jsonl
+data/v4/*.jsonl
+data/v4/packaged/*.jsonl
+data/v4/upstream_hpc/
 eval/results/*.progress.jsonl
 eval/results/blind_prompts_*.json
 checkpoints/

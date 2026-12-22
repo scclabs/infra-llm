@@ -1,0 +1,40 @@
+{
+  "total_cpt_chunks": 5187,
+  "total_chars": 16117162,
+  "est_tokens_m": 5.76,
+  "leaks": 0,
+  "domains": {
+    "hpc": 1298,
+    "network": 775,
+    "ai_infra": 690,
+    "agent_infra": 625,
+    "storage": 571,
+    "inference": 493,
+    "k8s_core": 314,
+    "training": 250,
+    "linux_os": 91,
+    "gpu_sre": 80
+  },
+  "top_sources": {
+    "upstream-docs": 1775,
+    "platform": 902,
+    "k8s-in-action": 667,
+    "upstream-bugfix": 615,
+    "cilium-docs": 404,
+    "spiderpool-docs": 222,
+    "storage-journey": 163,
+    "k8s-journey": 119,
+    "kubernetes": 68,
+    "kubernetes-sigs": 67,
+    "NVIDIA": 31,
+    "vllm-project": 25,
+    "cilium": 23,
+    "nebius": 23,
+    "kagent-dev": 20,
+    "sgl-project": 19,
+    "openucx": 13,
+    "linux-rdma": 11,
+    "agent-on-k8s": 10,
+    "slurm-k8s-manifests": 10
+  }
+}

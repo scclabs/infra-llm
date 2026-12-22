@@ -1,0 +1,32 @@
+{
+  "cpt_v4_chunks": 5187,
+  "v4_unique_verified": 1000,
+  "v4_rejected": 0,
+  "v4_code_blocks_verified": 2304,
+  "v4_domains": {
+    "hpc": 375,
+    "k8s_core": 165,
+    "storage": 125,
+    "agent_infra": 85,
+    "network": 55,
+    "training": 45,
+    "ai_infra": 40,
+    "inference": 40,
+    "linux_os": 35,
+    "gpu_sre": 35
+  },
+  "v4_archetypes": {
+    "incident-rca": 336,
+    "code-iac": 324,
+    "multiturn-sre": 190,
+    "anti-hallucination": 150
+  },
+  "v3_plus_v2_replay_train": 1370,
+  "v3_plus_v2_replay_val": 94,
+  "final_train_dualmode": 3276,
+  "final_val_dualmode": 188,
+  "heldout_bench_checked": 100,
+  "contamination": 0,
+  "leaks": 0,
+  "rejected_sample": []
+}

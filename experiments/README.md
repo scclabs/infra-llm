@@ -15,6 +15,9 @@ All evaluation baselines, SFT runs, RLVR/GRPO runs, and ablations are tracked ch
 | **`infra-llm-v3`** | **`infra-llm-35b-a3b-v3`** | **M5 Domain CPT (`r=128`) + Dual-Mode RFT (`r=64`)** | `Qwen4-35B-A3B` | **94.0% (+17.2)** | — | **31/32 (96.9%)** | **87.2%** | **96.4%** | **92.4%** | **100.0%** | — | [`2026-12-21-005-m5-infra-llm-v3.md`](log/2026-12-21-005-m5-infra-llm-v3.md) |
 | **`infra-llm-v3-rag`** | **`infra-llm-v3 + Hybrid BM25 RAG`** | **M5 v3 + 3,419-Chunk Hybrid BM25 RAG** | `Qwen4-35B-A3B` | **96.5% (+19.7)** | — | **32/32 (100.0%)** | **88.4%** | **98.8%** | **98.8%** | **100.0%** | — | [`2026-12-21-005-m5-infra-llm-v3.md`](log/2026-12-21-005-m5-infra-llm-v3.md) |
 | `infra-llm-v3-dpo-abl` | `infra-llm-35b-a3b-v3-c` | M5 Stage C Ablation (+103-pair RLVR-DPO) | `infra-llm-v3` | 93.5% / 95.0% (+RAG) | — | 31/32 (96.9%) | 87.2% | 95.2% | 91.6% | 100.0% | — | [`2026-12-21-005-m5-infra-llm-v3.md`](log/2026-12-21-005-m5-infra-llm-v3.md) |
+| `infra-llm-v4-sb` | `infra-llm-v4-stage-b` | M6 Deep CPT (`r=256`, 3 ep) + RFT (`r=96`, 3 ep) | `Qwen4-35B-A3B` | 92.3% | — | 31/32 (96.9%) | 86.0% | 96.4% | 88.0% | 98.8% | 3,226 | [`2026-12-22-006-m6-infra-llm-v4.md`](log/2026-12-22-006-m6-infra-llm-v4.md) |
+| `infra-llm-v4-soup` | `infra-llm-v4-soup55` | M6 55/45 Linear Model Soup (`v4B + v3B`, Zero-RAG) | `Qwen4-35B-A3B` | 93.7% | — | 30/32 (93.8%) | 91.2% | 91.2% | 92.4% | 100.0% | 4,951 | [`2026-12-22-006-m6-infra-llm-v4.md`](log/2026-12-22-006-m6-infra-llm-v4.md) |
+| **`infra-llm-v4`** | **`Infra-LLM v4 Champion`** | **M6 Soup + High-Margin RLVR-DPO (ZERO RAG)** | `Qwen4-35B-A3B` | **95.3% (+18.5)** | — | **32/32 (100.0%)** | **89.2%** | **95.2%** | **96.8%** | **100.0%** | **3,918** | [`2026-12-22-006-m6-infra-llm-v4.md`](log/2026-12-22-006-m6-infra-llm-v4.md) |
 
 ## Benchmark Leaderboard (InfraBench v2 Extra-40 — 40 New 10-Domain Hard Tasks, 34 Executable)
 
@@ -27,6 +30,19 @@ All evaluation baselines, SFT runs, RLVR/GRPO runs, and ablations are tracked ch
 | **`v2-infra-v3`** | **`Infra-LLM v3` (bare)** | **82.8%** | **32/34 (94.1%)** | **15.5s** | **97.0** | 88.0 | 75.0 | 77.0 | 76.3 | **94.0** | **78.0** | 85.0 | 70.0 | **88.0** |
 | **`v2-infra-v3-rag`** | **`Infra-LLM v3` + RAG** | **88.7%** | **33/34 (97.1%)** | **11.1s** | **97.0** | 87.0 | 88.0 | **94.0** | 86.0 | **94.0** | 66.0 | **100.0** | 87.0 | **88.0** |
 | `v2-infra-v3-dpo` | `Infra-LLM v3` Stage C (+DPO) | 81.4% / 87.7% (+RAG) | **33/34 (97.1%)** | 13.0s / 11.2s | 84.0 | 91.0 | 94.0 | 68.0 | 78.0 | 79.0 | 66.0 | 88.0 | 84.0 | 82.0 |
+| `v2-infra-v4-sb` | `Infra-LLM v4` Stage B (bare) | 82.1% | **34/34 (100.0%)** | **7.7s** | 85.0 | 88.0 | 82.0 | 79.0 | 81.0 | 94.0 | 66.0 | 88.0 | 79.0 | 79.0 |
+| `v2-infra-v4-soup` | `Infra-LLM v4` Soup-55/45 (bare) | 84.8% | 33/34 (97.1%) | 11.9s | 94.0 | **91.0** | 91.0 | 71.0 | 81.0 | 94.0 | **79.0** | 91.0 | 84.0 | 72.0 |
+| **`v2-infra-v4`** | **`Infra-LLM v4` Champion (ZERO RAG)** | **86.05%** | **34/34 (100.0%)** | **10.4s** | **94.0** | 88.0 | **94.0** | **82.0** | **81.0** | **94.0** | 76.0 | **94.0** | 75.5 | **82.0** |
+
+## Benchmark Leaderboard (InfraBench-HPC 20 — 20 Supercomputing HPC Tasks, 16 Executable, ZERO RAG)
+
+| Run ID | Model / Variant (ZERO RAG) | Overall | Exec Pass (16) | Avg Lat | `hpc-slurm` | `hpc-fabric-mpi` | `hpc-storage` | `hpc-perf-conv` | **100-Task Bare Avg** |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `hpc-base` | Base `Qwen4-35B-A3B` (`6144`) | **79.75%** | 10/16 (62.5%) | 35.7s | 81.6 | 74.4 | 75.0 | 88.0 | **76.44%** (`51/82`) |
+| `hpc-v3` | `Infra-LLM v3` (bare) | **93.80%** | 16/16 (100.0%) | 14.4s | 95.2 | 87.2 | 95.2 | 97.6 | **89.49%** (`79/82`) |
+| `hpc-v4-sb` | `Infra-LLM v4` Stage B (bare) | 92.00% | 16/16 (100.0%) | 8.3s | 95.2 | 88.8 | 88.8 | 95.2 | 88.16% (`81/82`) |
+| `hpc-v4-soup` | `Infra-LLM v4` Soup-55/45 (bare) | 94.20% | 16/16 (100.0%) | 9.8s | 92.8 | **97.6** | 88.8 | **97.6** | 90.24% (`79/82`) |
+| **`hpc-v4`** | **`Infra-LLM v4` Champion (ZERO RAG)** | **94.40%** | **16/16 (100.0%)** | **9.3s** | **97.6** | **91.2** | **91.2** | **97.6** | **91.42% (`82/82` = 100%!)** |
 
 > † `rlvr-v1-dpo-abl` was an intermediate 20-task ablation (`AI Infra` + `Linux`) confirming that mild 16-step DPO alone could not override Base Qwen4's untrained `<think></think>` verbosity prior, directly motivating M4b Dual-Mode Verified RFT + Anchored RLVR-DPO.
 
@@ -40,3 +56,4 @@ All evaluation baselines, SFT runs, RLVR/GRPO runs, and ablations are tracked ch
 | [`2026-12-20-003-m3-sft-v1.md`](log/2026-12-20-003-m3-sft-v1.md) | 2026-12-20 | M3 | 8×5090 FSDP2 LoRA SFT (45 steps in 11m23s, 4.6× speedup via `group_by_length`), CPU LoRA merge (105 GiB), `InferSvc` `checkpointSubPath` hot-switch; InfraBench v1 **74.8%** (+7.5 overall, AI Infra +18.8, Linux +10.8, checklist **89.0%**) |
 | [`2026-12-20-004-m4-rlvr-v2.md`](log/2026-12-20-004-m4-rlvr-v2.md) | 2026-12-20 | M4–M5 | `PLAT-014` (`scclabs/training#118` `v0.11.2`), On-Policy Verifiable Rollouts (`exec 40.0% → 78.9%`), `<think></think>` dual-mode mismatch root-cause fix, DataDock `v4` (558 train / 42 val), Dual-Mode RFT (`eval_loss 0.9136`) + Anchored RLVR-DPO; **Infra-LLM v2 reaches 88.6% (+21.3 vs Base, 27/32 = 84.4% exec pass, 71.2% of gap to Gemini 4 Carbon closed)** |
 | [`2026-12-21-005-m5-infra-llm-v3.md`](log/2026-12-21-005-m5-infra-llm-v3.md) | 2026-12-21 | M5 (v3) | 10-Domain CPT (`2,161` chunks from `k8s-in-action`/`storage-journey`/`k8s-journey`/Operators/311 upstream bugfixes, `r=128`) + Scaled Dual-Mode RFT (`1,500` verified trajectories, `r=64`, `eval_loss 0.9099`) + `/dev/shm` PLE RAM-cache 10× speedup + Live 3,419-chunk Hybrid BM25 RAG + Stage C 103-pair RLVR-DPO ablation; **Infra-LLM v3 reaches `94.0%` bare / `96.5%` (+RAG) on InfraBench v1 (0.7 pts from Carbon `97.2%`) and `82.8%` bare / `88.7%` (+RAG) on InfraBench v2 Extra-40 (`88.4%` bare / `92.6%` +RAG across all 80 tasks, `65/66 = 98.5%` exec pass)** |
+| [`2026-12-22-006-m6-infra-llm-v4.md`](log/2026-12-22-006-m6-infra-llm-v4.md) | 2026-12-22 | M6 (v4) | Pure Parametric Zero-RAG Champion + Deep HPC Mastery: DataDock `v6` (`5,187` CPT chunks ≈ `5.76M` tok incl. `1,298` HPC + Cilium/Spiderpool/R2W + `3,276` verified dual-mode RFT trajectories), custom `_ChunkedCrossEntropySum` (`-4.50 GiB` VRAM), Deep CPT (`r=256`, 3 ep) + Active-Reading RFT (`r=96`, 3 ep, `eval_loss 0.8191`) + 55/45 Model Soup (`90.24%`) + 64-pair High-Margin On-Policy RLVR-DPO; **Infra-LLM v4 reaches `91.42%` across all 100 tasks (`v1 95.3%`, `v2 86.05%`, `HPC-20 94.4%`) with `82/82 = 100.0%` perfect executable pass rate and ZERO RAG (3.8× faster than Base)** |
