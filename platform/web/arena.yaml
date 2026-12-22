@@ -1,6 +1,6 @@
-# Side-by-Side Comparison Web Arena (`Base Qwen/Qwen4-35B-A3B` vs `Infra-LLM v2`)
-# ConfigMap `infra-llm-arena-app` is populated from `web/server.py` and `web/static/index.html`
-# via `kubectl -n infra-llm create configmap infra-llm-arena-app --from-file=server.py=web/server.py --from-file=index.html=web/static/index.html --dry-run=client -o yaml | kubectl apply -f -`.
+# Side-by-Side Comparison Web Arena (`Base Qwen/Qwen4-35B-A3B` vs `Infra-LLM v3`)
+# ConfigMap `infra-llm-arena-app` is populated from `web/server.py`, `web/rag.py`, `web/web_search.py`, and `web/static/index.html`
+# via `kubectl -n infra-llm create configmap infra-llm-arena-app --from-file=server.py=web/server.py --from-file=rag.py=web/rag.py --from-file=web_search.py=web/web_search.py --from-file=index.html=web/static/index.html --dry-run=client -o yaml | kubectl apply -f -`.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -47,6 +47,8 @@ spec:
               value: "/app/static"
             - name: RAG_CHUNKS_PATH
               value: "/app/rag/rag_chunks.jsonl"
+            - name: WEB_SEARCH_ENABLED
+              value: "1"
             - name: BASE_API_URL
               value: "http://qwen4-35b-a3b-base.infra-llm.svc.cluster.local:8000"
             - name: BASE_MODEL_ID
@@ -95,6 +97,10 @@ spec:
             - name: app-code
               mountPath: /app/rag.py
               subPath: rag.py
+              readOnly: true
+            - name: app-code
+              mountPath: /app/web_search.py
+              subPath: web_search.py
               readOnly: true
             - name: app-code
               mountPath: /app/static/index.html

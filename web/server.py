@@ -46,6 +46,11 @@ try:
 except Exception:  # pragma: no cover
     InfraBM25Index = None
 
+try:
+    from web_search import InfraWebSearcher  # type: ignore
+except Exception:  # pragma: no cover
+    InfraWebSearcher = None
+
 PORT = int(os.environ.get("PORT", "8080"))
 STATIC_DIR = Path(os.environ.get("STATIC_DIR", str(Path(__file__).resolve().parent / "static")))
 RAG_CHUNKS_PATH = os.environ.get("RAG_CHUNKS_PATH", "/app/rag/rag_chunks.jsonl")
@@ -559,6 +564,8 @@ class StreamJob:
     reasoning_tokens: int = 0
     finish_reason: str | None = None
     rag_sources: list[dict[str, Any]] = field(default_factory=list)
+    web_sources: list[dict[str, Any]] = field(default_factory=list)
+    web_query: str = ""
     chunks: list[str] = field(default_factory=list)
     verify: dict[str, Any] | None = None
     error: str | None = None
@@ -617,17 +624,22 @@ class JobStore:
         temperature: float,
         thinking_budget: int | None = None,
         use_rag: bool = False,
+        use_web: bool = False,
     ) -> StreamJob:
         job_id = uuid.uuid4().hex[:16]
         rag_sources: list[dict[str, Any]] = []
+        web_sources: list[dict[str, Any]] = []
+        web_query = ""
         aug_messages = [dict(m) for m in messages]
-        if use_rag and RAG_INDEX is not None and RAG_INDEX.loaded:
-            last_user = ""
-            for m in reversed(aug_messages):
-                if m.get("role") == "user":
-                    last_user = str(m.get("content") or "")
-                    break
-            hits = RAG_INDEX.search(last_user, top_k=4, max_chars_total=5200)
+        last_user = ""
+        for m in reversed(aug_messages):
+            if m.get("role") == "user":
+                last_user = str(m.get("content") or "")
+                break
+
+        context_blocks: list[str] = []
+        if use_rag and RAG_INDEX is not None and RAG_INDEX.loaded and last_user:
+            hits = RAG_INDEX.search(last_user, top_k=4, max_chars_total=4800)
             if hits:
                 rag_sources = [
                     {
@@ -639,14 +651,36 @@ class JobStore:
                     }
                     for h in hits
                 ]
-                ctx = RAG_INDEX.format_context(hits)
-                if aug_messages and aug_messages[0].get("role") == "system":
-                    aug_messages[0] = {
-                        "role": "system",
-                        "content": str(aug_messages[0].get("content", "")) + "\n\n" + ctx,
+                context_blocks.append(RAG_INDEX.format_context(hits))
+
+        if use_web and WEB_SEARCHER is not None and WEB_SEARCHER.enabled and last_user:
+            sres = WEB_SEARCHER.search(last_user, max_results=6)
+            web_query = str(sres.get("query") or "")
+            whits = sres.get("results") or []
+            if whits:
+                web_sources = [
+                    {
+                        "provider": h.get("provider", "web"),
+                        "host": h.get("host", ""),
+                        "title": h.get("title", ""),
+                        "url": h.get("url", ""),
+                        "published": h.get("published", ""),
                     }
-                else:
-                    aug_messages.insert(0, {"role": "system", "content": DEFAULT_SYSTEM_PROMPT + "\n\n" + ctx})
+                    for h in whits
+                ]
+                wctx = WEB_SEARCHER.format_context(sres, max_chars_total=4200)
+                if wctx:
+                    context_blocks.append(wctx)
+
+        if context_blocks:
+            joined_ctx = "\n\n".join(context_blocks)
+            if aug_messages and aug_messages[0].get("role") == "system":
+                aug_messages[0] = {
+                    "role": "system",
+                    "content": str(aug_messages[0].get("content", "")) + "\n\n" + joined_ctx,
+                }
+            else:
+                aug_messages.insert(0, {"role": "system", "content": DEFAULT_SYSTEM_PROMPT + "\n\n" + joined_ctx})
 
         eff_max = _clamp_max_tokens(aug_messages, max_tokens)
         eff_budget: int | None = None
@@ -659,6 +693,8 @@ class JobStore:
             effective_max_tokens=eff_max,
             effective_thinking_budget=eff_budget,
             rag_sources=rag_sources,
+            web_sources=web_sources,
+            web_query=web_query,
         )
         with self._lock:
             self._prune_locked()
@@ -853,6 +889,7 @@ class JobStore:
 
 JOBS = JobStore()
 RAG_INDEX = InfraBM25Index(RAG_CHUNKS_PATH) if (InfraBM25Index is not None and Path(RAG_CHUNKS_PATH).is_file()) else None
+WEB_SEARCHER = InfraWebSearcher() if InfraWebSearcher is not None else None
 
 
 class ArenaHandler(BaseHTTPRequestHandler):
@@ -985,6 +1022,10 @@ class ArenaHandler(BaseHTTPRequestHandler):
                         "enabled": bool(RAG_INDEX is not None and RAG_INDEX.loaded),
                         "chunks": len(RAG_INDEX.docs) if (RAG_INDEX is not None and RAG_INDEX.loaded) else 0,
                     },
+                    "web_search": {
+                        "enabled": bool(WEB_SEARCHER is not None and WEB_SEARCHER.enabled),
+                        "providers": WEB_SEARCHER.active_providers() if WEB_SEARCHER is not None else [],
+                    },
                     "benchmark": {
                         "name": "InfraBench v1",
                         "tasks": 40,
@@ -1033,6 +1074,8 @@ class ArenaHandler(BaseHTTPRequestHandler):
                     "effective_max_tokens": job.effective_max_tokens,
                     "effective_thinking_budget": job.effective_thinking_budget,
                     "rag_sources": job.rag_sources,
+                    "web_sources": job.web_sources,
+                    "web_query": job.web_query,
                     "finish_reason": job.finish_reason,
                     "verify": job.verify,
                     "error": job.error,
@@ -1074,6 +1117,19 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, status=400)
             return
 
+        if path == "/api/search":
+            try:
+                body = self._read_json_body()
+                q = str(body.get("query", "")).strip()
+                max_results = max(1, min(int(body.get("max_results", 6)), 10))
+                if WEB_SEARCHER is None or not WEB_SEARCHER.enabled:
+                    self._send_json({"error": "Web search disabled"}, status=503)
+                    return
+                self._send_json(WEB_SEARCHER.search(q, max_results=max_results))
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
         if path == "/api/jobs":
             self._handle_create_job()
             return
@@ -1098,7 +1154,7 @@ class ArenaHandler(BaseHTTPRequestHandler):
 
     def _parse_chat_request(
         self,
-    ) -> tuple[str, list[dict[str, Any]], bool, int, float, int | None, bool] | None:
+    ) -> tuple[str, list[dict[str, Any]], bool, int, float, int | None, bool, bool] | None:
         try:
             body = self._read_json_body()
         except Exception as exc:
@@ -1123,7 +1179,8 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 if tb_val > 0:
                     thinking_budget = max(512, min(tb_val, 16384))
         use_rag = bool(body.get("use_rag", False))
-        return target, messages, enable_thinking, max_tokens, temperature, thinking_budget, use_rag
+        use_web = bool(body.get("use_web", False))
+        return target, messages, enable_thinking, max_tokens, temperature, thinking_budget, use_rag, use_web
 
     def _handle_create_job(self) -> None:
         parsed = self._parse_chat_request()
@@ -1137,6 +1194,8 @@ class ArenaHandler(BaseHTTPRequestHandler):
                 "effective_max_tokens": job.effective_max_tokens,
                 "effective_thinking_budget": job.effective_thinking_budget,
                 "rag_sources": job.rag_sources,
+                "web_sources": job.web_sources,
+                "web_query": job.web_query,
             },
             status=201,
         )

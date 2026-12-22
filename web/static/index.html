@@ -595,6 +595,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    text-decoration: none;
+  }
+  .rag-chip.web {
+    color: #0284c7;
+    border-color: rgba(2, 132, 199, 0.35);
+    background: rgba(2, 132, 199, 0.08);
+  }
+  [data-theme="dark"] .rag-chip.web {
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.32);
+    background: rgba(56, 189, 248, 0.1);
+  }
+  .rag-chip.web:hover {
+    text-decoration: underline;
   }
 
   /* Markdown */
@@ -932,7 +946,7 @@
     <section class="welcome" id="welcome">
       <div class="welcome-badge">Qwen4-35B-A3B · 10 领域 CPT+RFT · Hybrid BM25 RAG (3,419 块)</div>
       <h1>Base vs Infra-LLM v3</h1>
-      <p>覆盖 Linux、K8s、网络/RDMA、GPFS/3FS/Ceph 存储、AI 平台调度、GPU 运维、训练/推理、Agent 沙箱与 HPC 十领域。支持一键开启 <strong>📚 知识库</strong> 检索增强与代码语法实时校验。</p>
+      <p>覆盖 Linux、K8s、网络/RDMA、GPFS/3FS/Ceph 存储、AI 平台调度、GPU 运维、训练/推理、Agent 沙箱与 HPC 十领域。支持独立或同时开启 <strong>📚 知识库</strong>（本地 RAG）与 <strong>🌐 联网搜索</strong>（公开文档 / GitHub / 社区实时检索）。</p>
       <div class="preset-grid" id="preset-grid"></div>
     </section>
 
@@ -991,7 +1005,8 @@
         <div class="composer-meta">
           <div class="chip-bar">
             <button type="button" class="mini-chip" id="btn-think">深度思考</button>
-            <button type="button" class="mini-chip" id="btn-rag" title="检索 k8s-in-action / storage-journey / 上游 Bugfix 知识库注入参考">📚 知识库</button>
+            <button type="button" class="mini-chip" id="btn-rag" title="检索 k8s-in-action / storage-journey / 上游 Bugfix 本地知识库">📚 知识库</button>
+            <button type="button" class="mini-chip" id="btn-web" title="脱敏关键词后实时检索公开官方文档、GitHub Issues/PR 与社区问答">🌐 联网搜索</button>
             <button type="button" class="mini-chip" id="btn-settings">⚙ 参数</button>
           </div>
           <span class="param-summary mono" id="param-summary">双模型 · 16384 tok · T=0.2</span>
@@ -1022,7 +1037,9 @@
   const state = {
     enableThinking: false,
     useRag: false,
+    useWeb: false,
     ragChunksCount: 0,
+    webProviders: [],
     systemPrompt:
       "You are a Principal Infrastructure & AI Infrastructure Engineer specializing in Linux kernel, storage, networking/eBPF/RoCEv2, Kubernetes, GPU clusters, and Go operators. Provide rigorous, concrete, production-ready diagnosis and code.",
     sessions: [], // [{ id, title, updatedAt, turns: [{ id, prompt, opts, targets, responses: { base?, final? } }] }]
@@ -1549,11 +1566,24 @@
 
     const ragEl = $(`rag-${turnId}-${key}`);
     if (ragEl) {
+      const chips = [];
       if (resp.ragSources && resp.ragSources.length > 0) {
+        resp.ragSources.forEach((s) => {
+          chips.push(`<span class="rag-chip" title="${escapeHtml(s.title || s.path)}">📚 ${escapeHtml(s.source)}/${escapeHtml(s.path)}</span>`);
+        });
+      }
+      if (resp.webSources && resp.webSources.length > 0) {
+        resp.webSources.forEach((w, idx) => {
+          const safeUrl = /^https?:\/\//i.test(w.url || "") ? w.url : "#";
+          const label = w.host ? `${w.host} · ${w.title || ""}` : (w.title || w.url || "");
+          chips.push(
+            `<a class="rag-chip web" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(w.title || w.url || "")}">🌐 [W${idx + 1}] ${escapeHtml(label.slice(0, 42))}</a>`
+          );
+        });
+      }
+      if (chips.length > 0) {
         ragEl.style.display = "flex";
-        ragEl.innerHTML = resp.ragSources
-          .map((s) => `<span class="rag-chip" title="${escapeHtml(s.title || s.path)}">📚 ${escapeHtml(s.source)}/${escapeHtml(s.path)}</span>`)
-          .join("");
+        ragEl.innerHTML = chips.join("");
       } else {
         ragEl.style.display = "none";
       }
@@ -2058,6 +2088,7 @@
     const opts = {
       enableThinking: state.enableThinking,
       useRag: state.useRag,
+      useWeb: state.useWeb,
       maxTokens: parseInt($("sel-max-tokens").value, 10),
       thinkingBudget: parseInt($("sel-think-budget").value, 10),
       temperature: parseFloat($("sel-temp").value),
@@ -2097,6 +2128,7 @@
         completionTokens: 0,
         reasoningTokens: 0,
         ragSources: [],
+        webSources: [],
         finishReason: null,
         verify: null,
         error: null,
@@ -2133,6 +2165,7 @@
               messages: messagesByTarget[key],
               enable_thinking: opts.enableThinking,
               use_rag: opts.useRag,
+              use_web: opts.useWeb,
               max_tokens: opts.maxTokens,
               thinking_budget: opts.thinkingBudget,
               temperature: opts.temperature,
@@ -2142,7 +2175,8 @@
           const created = await createRes.json();
           resp.jobId = created.job_id;
           resp.ragSources = created.rag_sources || [];
-          if (state.currentSessionId === sess.id && resp.ragSources.length > 0) {
+          resp.webSources = created.web_sources || [];
+          if (state.currentSessionId === sess.id && (resp.ragSources.length > 0 || resp.webSources.length > 0)) {
             updateCardUI(turn.id, key, resp, true);
           }
           saveSessions(true);
@@ -2173,6 +2207,14 @@
         state.ragChunksCount = data.rag.chunks || 0;
         $("btn-rag").title = `检索 ${state.ragChunksCount} 条基础设施知识库片段（k8s-in-action / storage-journey / 上游 Bugfix）`;
       }
+      if (data.web_search) {
+        state.webProviders = data.web_search.providers || [];
+        if (data.web_search.enabled) {
+          $("btn-web").title = `脱敏后并行检索（${state.webProviders.join(" / ")}）并附带引用链接`;
+        } else {
+          $("btn-web").style.display = "none";
+        }
+      }
       const lines = [];
       ["base", "final"].forEach((k) => {
         const m = state.models[k];
@@ -2182,6 +2224,12 @@
         const eng = m.owned_by ? ` · ${m.owned_by}` : "";
         lines.push(`${m.name}：${m.ready ? `Ready (${m.latency_ms}ms${eng})` : "启动/加载中…"}`);
       });
+      if (data.rag && data.rag.enabled) {
+        lines.push(`本地知识库 RAG：已就绪（${data.rag.chunks} 片段）`);
+      }
+      if (data.web_search && data.web_search.enabled) {
+        lines.push(`实时联网搜索：已就绪（${(data.web_search.providers || []).join(" / ")}）`);
+      }
       $("modal-live-status").innerHTML = lines.map((l) => `<div>• ${escapeHtml(l)}</div>`).join("");
     } catch (_) {}
   }
@@ -2194,8 +2242,9 @@
     const thinkPart = state.enableThinking
       ? (tb > 0 ? `思≤${tb}/` : "思∞/")
       : "";
-    const ragPart = state.useRag ? "RAG · " : "";
-    $("param-summary").textContent = `${mode} · ${ragPart}${thinkPart}${maxTok} tok · T=${$("sel-temp").value}`;
+    const ragPart = state.useRag ? "知识库 · " : "";
+    const webPart = state.useWeb ? "联网 · " : "";
+    $("param-summary").textContent = `${mode} · ${ragPart}${webPart}${thinkPart}${maxTok} tok · T=${$("sel-temp").value}`;
   }
 
   // Event bindings
@@ -2246,6 +2295,12 @@
     state.useRag = !state.useRag;
     $("btn-rag").classList.toggle("active", state.useRag);
     $("btn-rag").textContent = state.useRag ? "📚 知识库 ON" : "📚 知识库";
+    updateParamSummary();
+  });
+  $("btn-web").addEventListener("click", () => {
+    state.useWeb = !state.useWeb;
+    $("btn-web").classList.toggle("active", state.useWeb);
+    $("btn-web").textContent = state.useWeb ? "🌐 联网 ON" : "🌐 联网搜索";
     updateParamSummary();
   });
   $("btn-settings").addEventListener("click", (e) => {

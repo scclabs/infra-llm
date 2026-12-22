@@ -53,6 +53,8 @@ validate-manifests:
 deploy-arena:
 	kubectl --context $(KUBE_CONTEXT) -n $(NAMESPACE) create configmap infra-llm-arena-app \
 		--from-file=server.py=web/server.py \
+		--from-file=rag.py=web/rag.py \
+		--from-file=web_search.py=web/web_search.py \
 		--from-file=index.html=web/static/index.html \
 		--dry-run=client -o yaml | kubectl --context $(KUBE_CONTEXT) apply -f -
 	kubectl --context $(KUBE_CONTEXT) apply -f platform/web/arena.yaml
