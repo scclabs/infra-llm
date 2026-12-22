@@ -34,7 +34,7 @@ Equally important, this repository serves as a **live dogfooding laboratory** fo
 | Lifecycle Stage | Component | CRD / Mechanism | Upstream Repo |
 | --- | --- | --- | --- |
 | Tenant & Quota | `workspace` | `Workspace`, `InstanceType` (`gpu-5090-8x`), `ResourcePool` | [`scclabs/workspace`](https://github.com/scclabs/workspace) |
-| Model Registry | `modelhub` | `ClusterModelPool`, `ClusterModel`, `ModelSyncJob`, `ModelWarmup` | [`scclabs/modelhub`](https://github.com/scclabs/modelhub) |
+| Model Registry | `modeldock` | `ClusterModelPool`, `ClusterModel`, `ModelSyncJob`, `ModelWarmup` | [`scclabs/modeldock`](https://github.com/scclabs/modeldock) |
 | Dataset Versioning | `datadock` | `ClusterDatasetPool`, `ClusterDataset`, `Dataset` | [`scclabs/datadock`](https://github.com/scclabs/datadock) |
 | Image Builds | `imgbuild` | `ImageBuild` $\rightarrow$ Harbor (`cr.dev1.bz1.paratera.com:7443`) | [`scclabs/imgbuild`](https://github.com/scclabs/imgbuild) |
 | Distributed Training | `training` | `TrainTask` (PyTorch / Ray / multi-role, Kueue gang, TAS, preflight) | [`scclabs/training`](https://github.com/scclabs/training) |
@@ -57,7 +57,7 @@ infra-llm/
 │   └── log/                   # Chronological engineering logs (decisions, metrics, postmortems)
 ├── platform/                  # Declarative Kubernetes manifests for scclabs CRDs on bz1-dev1
 │   ├── workspace/             # Tenant Workspace & storage PVCs
-│   ├── modelhub/              # ModelSyncJob & ClusterModel templates
+│   ├── modeldock/              # ModelSyncJob & ClusterModel templates
 │   ├── datadock/              # ClusterDataset templates
 │   ├── imgbuild/              # Training/RL container Dockerfile & ImageBuild CRD
 │   ├── training/              # NCCL preflight, SFT, and RLVR TrainTasks
@@ -69,7 +69,7 @@ infra-llm/
 
 ## Results (80 Held-Out Tasks: InfraBench v1 + 10-Domain InfraBench v2 Extra-40)
 
-Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`modelhub` + `datadock` + `imgbuild` + `training` + `infersvc` + `workspace`) while fixing & shipping **12 upstream platform PRs** across 5 `scclabs/*` repos (and achieving a **10× training speedup** by moving Qwen4's 39 GiB PLE mmap cache from GPFS to `/dev/shm` tmpfs):
+Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`modeldock` + `datadock` + `imgbuild` + `training` + `infersvc` + `workspace`) while fixing & shipping **12 upstream platform PRs** across 5 `scclabs/*` repos (and achieving a **10× training speedup** by moving Qwen4's 39 GiB PLE mmap cache from GPFS to `/dev/shm` tmpfs):
 
 | Model / Variant (`vLLM TP=4, max_tokens=6144`) | InfraBench v1 (40) | InfraBench v2 (40, 10 Domains) | **80-Task Combined** | Exec Pass (66) | Avg Latency |
 | --- | :---: | :---: | :---: | :---: | :---: |
@@ -86,7 +86,7 @@ Trained on **1 node × 8× RTX 5090** (`bz1-dev1`) via `scclabs` end-to-end (`mo
 
 ## Live Dual-Model Serving & Hybrid RAG Side-by-Side Arena (`bz1-dev1`)
 
-Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelHub `v1`) and **Final `Infra-LLM v3`** (4× RTX 5090, PVC merged checkpoint) are deployed simultaneously on `bz1-dev1` with **official Day-0 `vLLM` Qwen4 (`TP=4`, FlashInfer GDN + TRT-LLM Fused MoE + Pinned Host-RAM PLE/Engram Offload + Prefix Caching + `--reasoning-parser=qwen4`)** at **~215 tok/s per model (~433 tok/s aggregate, 19× faster than eager Transformers)** alongside an interactive side-by-side comparison Web Arena with live **3,419-chunk Hybrid BM25 RAG (`📚 知识库`)** ([`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
+Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelDock `v1`) and **Final `Infra-LLM v3`** (4× RTX 5090, PVC merged checkpoint) are deployed simultaneously on `bz1-dev1` with **official Day-0 `vLLM` Qwen4 (`TP=4`, FlashInfer GDN + TRT-LLM Fused MoE + Pinned Host-RAM PLE/Engram Offload + Prefix Caching + `--reasoning-parser=qwen4`)** at **~215 tok/s per model (~433 tok/s aggregate, 19× faster than eager Transformers)** alongside an interactive side-by-side comparison Web Arena with live **3,419-chunk Hybrid BM25 RAG (`📚 知识库`)** ([`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
 
 | Service | URL (`agentgateway` HTTPS, `*.dev1.bz1.paratera.com` TLS) | `InferenceService` / Backend |
 | --- | --- | --- |
@@ -97,7 +97,7 @@ Both **Base `Qwen/Qwen4-35B-A3B`** (4× RTX 5090, ModelHub `v1`) and **Final `In
 ## Roadmap
 
 - [x] **M0: Bootstrap & Cluster Audit** — Open-source repo initialized, `Qwen4-35B-A3B` selected, `bz1-dev1` platform stack audited.
-- [x] **M1: Platform Readiness & NCCL Baseline** — Provisioned `infra-llm` Workspace, ModelHub `ClusterModel/qwen4-35b-a3b:v1` (`105.9 GiB`), DataDock `ClusterDataset/infra-cot-sft` (`v1`–`v4`), built `train-qwen4:v0.1.0` via `imgbuild`, ran 8-GPU RTX 5090 NCCL preflight (`33.15/37.11 GB/s`), and fixed `PLAT-001`–`PLAT-013`.
+- [x] **M1: Platform Readiness & NCCL Baseline** — Provisioned `infra-llm` Workspace, ModelDock `ClusterModel/qwen4-35b-a3b:v1` (`105.9 GiB`), DataDock `ClusterDataset/infra-cot-sft` (`v1`–`v4`), built `train-qwen4:v0.1.0` via `imgbuild`, ran 8-GPU RTX 5090 NCCL preflight (`33.15/37.11 GB/s`), and fixed `PLAT-001`–`PLAT-013`.
 - [x] **M2: Eval Harness & Baselines** — Built 40 held-out production InfraBench v1 tasks (32 executable); scored Gemini 4 Carbon (`97.2%`) vs. Base `Qwen/Qwen4-35B-A3B` (`67.3%`) live via `infersvc` + `agentgateway`.
 - [x] **M3: Grounded CoT Data Pipeline & SFT v1** — Synthesized & sandbox-verified Carbon CoT trajectories, optimized 8×5090 FSDP2 LoRA training **4.6×** (`11m 23s`, `eval_loss 0.9772`), merged `105 GiB` weights, and scored **74.8%** (`+7.5`, checklist `89.0%`).
 - [x] **M4: On-Policy Verifiable RLVR & Dual-Mode Post-Training** — Fixed `PLAT-014` (`scclabs/training#118` `v0.11.2`), diagnosed `<think></think>` dual-mode mismatch, published DataDock `v4` (`558` train / `42` val), trained Dual-Mode RFT (`eval_loss 0.9136`) + Anchored On-Policy RLVR-DPO (`TrainTask/rlvr-v2-dualmode-qwen4-8gpu`), and reached **88.6%** (`27/32` exec pass).

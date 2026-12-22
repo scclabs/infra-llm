@@ -1,5 +1,5 @@
 # Base Qwen/Qwen4-35B-A3B Production Serving for Side-by-Side Arena Comparison
-# Uses ModelHub v0.3 ClusterModel ROX Shadow PVC (`modelRef.name: qwen4-35b-a3b`, `version: v1`)
+# Uses ModelDock v0.3 ClusterModel ROX Shadow PVC (`modelRef.name: qwen4-35b-a3b`, `version: v1`)
 # alongside `qwen4-35b-a3b-eval` (Infra-LLM v2) on the remaining 4× RTX 5090 GPUs.
 apiVersion: infer.scclabs.dev/v1alpha1
 kind: InferenceService
@@ -7,7 +7,7 @@ metadata:
   name: qwen4-35b-a3b-base
   namespace: infra-llm
 spec:
-  displayName: Base Qwen/Qwen4-35B-A3B (Zero-shot, ModelHub v1)
+  displayName: Base Qwen/Qwen4-35B-A3B (Zero-shot, ModelDock v1)
   poolMode: DedicatedTenant
   queueName: ondemand
   engine:

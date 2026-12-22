@@ -1,10 +1,10 @@
 # Declarative ModelSyncJob to fetch Qwen/Qwen4-35B-A3B from ModelScope (high-speed domestic CDN)
-# into ModelHub's `public-vast` all-flash pool and register ClusterModel `qwen4-35b-a3b`.
-apiVersion: modelhub.scclabs.dev/v1alpha1
+# into ModelDock's `public-vast` all-flash pool and register ClusterModel `qwen4-35b-a3b`.
+apiVersion: modeldock.scclabs.dev/v1alpha1
 kind: ModelSyncJob
 metadata:
   name: sync-qwen4-35b-a3b-v1
-  namespace: modelhub-system
+  namespace: modeldock-system
 spec:
   modelName: qwen4-35b-a3b
   displayName: Qwen4-35B-A3B (MoE, BF16, Apache-2.0)
@@ -13,7 +13,7 @@ spec:
   poolRef: public-vast
   version: v1
   setDefault: true
-  serviceAccountName: modelhub-publisher
+  serviceAccountName: modeldock-publisher
   ttlSecondsAfterFinished: 86400
   options:
     concurrency: 8
@@ -24,4 +24,4 @@ spec:
     revision: master
   rwVolumeSource:
     persistentVolumeClaim:
-      claimName: modelhub-vast-cs-rw
+      claimName: modeldock-vast-cs-rw

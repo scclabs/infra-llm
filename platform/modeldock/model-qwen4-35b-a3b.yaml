@@ -1,5 +1,5 @@
 # Published ClusterModel manifest for Qwen/Qwen4-35B-A3B (auto-populated by ModelSyncJob `sync-qwen4-35b-a3b-v1`).
-apiVersion: modelhub.scclabs.dev/v1alpha1
+apiVersion: modeldock.scclabs.dev/v1alpha1
 kind: ClusterModel
 metadata:
   name: qwen4-35b-a3b

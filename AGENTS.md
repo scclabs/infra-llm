@@ -9,7 +9,7 @@ Every stage of the model lifecycle **MUST** run through the self-developed [`scc
 1. **Never bypass platform CRDs with ad-hoc raw Pods/Deployments** unless explicitly running a one-off diagnostic probe.
 2. Always use the right component for the job:
    - Tenant isolation, quotas, Kueue queues, Harbor robot credentials $\rightarrow$ `Workspace` (`workspace.scclabs.dev`)
-   - Model acquisition & zero-copy mount $\rightarrow$ `ModelSyncJob` / `ClusterModel` / `ClusterModelPool` (`modelhub.scclabs.dev`)
+   - Model acquisition & zero-copy mount $\rightarrow$ `ModelSyncJob` / `ClusterModel` / `ClusterModelPool` (`modeldock.scclabs.dev`)
    - Versioned read-only datasets $\rightarrow$ `ClusterDatasetPool` / `ClusterDataset` / `Dataset` (`datadock.scclabs.dev`)
    - Custom container images $\rightarrow$ `ImageBuild` (`imgbuild.scclabs.dev`) pushing to `cr.dev1.bz1.paratera.com:7443`
    - Distributed preflight, SFT, and RL training $\rightarrow$ `TrainTask` (`training.scclabs.dev`)
@@ -37,7 +37,7 @@ Whenever a training, data, build, or inference step uncovers a **bug, schema mis
 | --- | --- | --- | --- | --- |
 | `training` | `/Users/wutz/dev/training` | `scclabs/training` | `training-system` | `training` |
 | `infersvc` | `/Users/wutz/dev/infersvc` | `scclabs/infersvc` | `infersvc-system` | `infersvc` |
-| `modelhub` | `/Users/wutz/dev/modelhub` | `scclabs/modelhub` | `modelhub-system` | `modelhub` |
+| `modeldock` | `/Users/wutz/dev/modeldock` | `scclabs/modeldock` | `modeldock-system` | `modeldock` |
 | `datadock` | `/Users/wutz/dev/datadock` | `scclabs/datadock` | `datadock-system` | `datadock` |
 | `workspace` | `/Users/wutz/dev/workspace` | `scclabs/workspace` | `workspace-system` | `workspace` |
 | `imgbuild` | `/Users/wutz/dev/imgbuild` | `scclabs/imgbuild` | `imgbuild-system` | `imgbuild` |
@@ -54,6 +54,6 @@ Whenever a training, data, build, or inference step uncovers a **bug, schema mis
   1. A committed recipe YAML in `recipes/` and manifest in `platform/`.
   2. A dated log file in `experiments/log/YYYY-MM-DD-NNN-<slug>.md` capturing exact base checkpoint, dataset version, git SHA, hardware/RDMA metrics, loss/reward curves, and benchmark deltas.
   3. An updated row in `experiments/README.md`.
-- **No weights, secrets, or raw datasets in Git**: Model checkpoints live in `modelhub` / shared storage (`shared-gpfs` / `shared-vast-cs`), datasets live in `datadock`, and credentials live only in Kubernetes Secrets or Harbor token-exchange.
+- **No weights, secrets, or raw datasets in Git**: Model checkpoints live in `modeldock` / shared storage (`shared-gpfs` / `shared-vast-cs`), datasets live in `datadock`, and credentials live only in Kubernetes Secrets or Harbor token-exchange.
 - **No `:latest` image tags**: `bz1-dev1` (`workspace` admission policy) explicitly sets `forbidLatestTag: true` and restricts image prefixes to approved registries (`cr.dev1.bz1.paratera.com:7443/`, `nvcr.io/`, etc.). Always pin immutable tags or digests.
 - **Target Cluster**: Always verify `kubectl config current-context` is `bz1-dev1` before applying or inspecting cluster resources.

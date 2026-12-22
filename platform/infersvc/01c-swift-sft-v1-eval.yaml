@@ -1,6 +1,6 @@
 # M3 SFT v1 Eval Serving via scclabs/infersvc v0.6.1 (`engine.type: custom`)
 # Dogfoods direct shared-PVC checkpoint hot-switching (`modelRef.pvcName` + `subPath` +
-# `checkpointSubPath: merged`) without repackaging into ModelHub, using `ms-swift 4.6.2`
+# `checkpointSubPath: merged`) without repackaging into ModelDock, using `ms-swift 4.6.2`
 # (`--infer_backend=transformers --max_batch_size=4`) on 4× RTX 5090.
 apiVersion: infer.scclabs.dev/v1alpha1
 kind: InferenceService
