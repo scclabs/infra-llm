@@ -7,7 +7,7 @@ metadata:
   name: qwen4-35b-a3b-base
   namespace: infra-llm
 spec:
-  displayName: Base Qwen/Qwen4-35B-A3B (vLLM TP=4, ModelHub v1)
+  displayName: Base Qwen/Qwen4-35B-A3B (vLLM TP=4, ModelDock v1)
   poolMode: DedicatedTenant
   queueName: ondemand
   rollout:

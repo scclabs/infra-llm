@@ -12,7 +12,7 @@ spec:
   namespaceMetadata:
     labels:
       team: infra-llm
-      modelhub.scclabs.dev/enabled: "true"
+      modeldock.scclabs.dev/enabled: "true"
       datadock.scclabs.dev/enabled: "true"
   compute:
     defaultJobTTLSecondsAfterFinished: 86400

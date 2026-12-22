@@ -1,5 +1,5 @@
 # M2 Base / M3 SFT / M4 RLVR Eval Serving via scclabs/infersvc v0.6.0 (`engine.type: custom`)
-# Dogfoods the PLAT-003 ModelHub v0.3 ClusterModel Shadow PVC adapter (`modelRef.name` + `version`)
+# Dogfoods the PLAT-003 ModelDock v0.3 ClusterModel Shadow PVC adapter (`modelRef.name` + `version`)
 # with `ms-swift 4.6.2` (`swift deploy --infer_backend transformers`, `transformers==5.26.0`,
 # `experts_impl=grouped_mm`, `NGRAM_EMBEDDING_CPU_OFFLOAD=1`) on 4× RTX 5090 (128 GiB VRAM + 495 GiB RAM).
 apiVersion: infer.scclabs.dev/v1alpha1
@@ -8,7 +8,7 @@ metadata:
   name: qwen4-35b-a3b-eval
   namespace: infra-llm
 spec:
-  displayName: Qwen4-35B-A3B Base/SFT/RLVR Eval (ModelHub v0.3 + ms-swift 4.6.2)
+  displayName: Qwen4-35B-A3B Base/SFT/RLVR Eval (ModelDock v0.3 + ms-swift 4.6.2)
   poolMode: DedicatedTenant
   queueName: ondemand
   instanceTypeRef: gpu-5090-4x

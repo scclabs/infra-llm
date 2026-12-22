@@ -19,7 +19,7 @@ spec:
   description: "M4b Infra-LLM v2 (8x RTX 5090): Dual-Mode Verified RFT + On-Policy RLVR-DPO"
   image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
   podAnnotations:
-    modelhub.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
+    modeldock.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
     datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v4","mountPath":"/datasets/infra-cot-sft"}]'
   volumes:
     - name: checkpoints

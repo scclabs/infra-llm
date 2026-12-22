@@ -1,5 +1,5 @@
 # Single-node 8×RTX 5090 (256 GiB VRAM + 900 GiB RAM) SFT for Qwen/Qwen4-35B-A3B.
-# Uses ModelHub (`modelhub.scclabs.dev/mounts`) and DataDock (`datadock.scclabs.dev/mounts`)
+# Uses ModelDock (`modeldock.scclabs.dev/mounts`) and DataDock (`datadock.scclabs.dev/mounts`)
 # ROX Shadow PVCs, offloads the 20.5B N-gram table to host RAM (`NGRAM_EMBEDDING_CPU_OFFLOAD=1`),
 # and writes LoRA + merged checkpoints to `infra-llm-checkpoints` (`shared-gpfs`).
 apiVersion: training.scclabs.dev/v1alpha1
@@ -13,7 +13,7 @@ spec:
   description: "M3 SFT v1 (8x RTX 5090): Qwen4-35B-A3B FSDP2 LoRA on verified Carbon CoT corpus"
   image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
   podAnnotations:
-    modelhub.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
+    modeldock.scclabs.dev/mounts: '[{"name":"qwen4-35b-a3b","version":"v1","mountPath":"/models/qwen4-35b-a3b"}]'
     datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v2","mountPath":"/datasets/infra-cot-sft"}]'
   volumes:
     - name: checkpoints
