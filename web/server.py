@@ -76,54 +76,57 @@ FAVICON_SVG = (
 TARGETS: dict[str, dict[str, Any]] = {
     "base": {
         "id": "base",
-        "name": "Base Qwen/Qwen4-35B-A3B",
-        "short_name": "Base Qwen4",
-        "badge": "Zero-shot · ModelHub v1",
+        "name": "Base Qwen/Qwen3.5-122B-A10B",
+        "short_name": "Base 122B",
+        "badge": "Zero-shot · ModelDock v1 · FP8",
         "api_url": os.environ.get(
-            "BASE_API_URL", "http://qwen4-35b-a3b-base.infra-llm.svc.cluster.local:8000"
+            "BASE_API_URL", "http://qwen35-122b-base.infra-llm.svc.cluster.local:8000"
         ).rstrip("/"),
-        "model": os.environ.get("BASE_MODEL_ID", "qwen4-35b-a3b-base"),
+        "model": os.environ.get("BASE_MODEL_ID", "qwen35-122b-base"),
         "api_key": os.environ.get("BASE_API_KEY", "local-arena"),
         "extra_header": os.environ.get("BASE_EXTRA_HEADER", ""),
         "engine": os.environ.get("BASE_ENGINE", "auto"),
         "metrics": {
-            "overall": 67.3,
-            "checklist": 82.5,
-            "exec_pass": "12/32 (37.5%)",
-            "avg_chars": 9803,
+            "overall": 89.7,
+            "v2_extra40": 72.25,
+            "hpc_20": 92.0,
+            "stress_20": 90.15,
+            "combined_120": 84.34,
+            "exec_pass": "88/98 (89.8%)",
             "domains": {
-                "ai_infra": 58.0,
-                "linux_ebpf": 63.6,
-                "k8s_ops": 74.8,
-                "infra_dev": 72.8,
+                "ai_infra": 83.6,
+                "linux_ebpf": 96.8,
+                "k8s_ops": 82.4,
+                "infra_dev": 96.0,
             },
         },
     },
     "final": {
         "id": "final",
-        "name": "Infra-LLM v4 (Zero-RAG Champion)",
-        "short_name": "Infra-LLM v4",
-        "badge": "Deep CPT + RFT + Soup + RLVR-DPO · Zero-RAG",
+        "name": "Infra-LLM v5 (122B-A10B Zero-RAG)",
+        "short_name": "Infra-LLM v5",
+        "badge": "256-Expert CPT + Carbon RFT + RLVR-DPO · Zero-RAG",
         "api_url": os.environ.get(
-            "FINAL_API_URL", "http://qwen4-35b-a3b-eval.infra-llm.svc.cluster.local:8000"
+            "FINAL_API_URL", "http://infra-llm-v5-122b.infra-llm.svc.cluster.local:8000"
         ).rstrip("/"),
-        "model": os.environ.get("FINAL_MODEL_ID", "infra-llm-qwen4-35b-a3b"),
+        "model": os.environ.get("FINAL_MODEL_ID", "infra-llm-v5-qwen35-122b-a10b"),
         "api_key": os.environ.get("FINAL_API_KEY", "local-arena"),
         "extra_header": os.environ.get("FINAL_EXTRA_HEADER", ""),
         "engine": os.environ.get("FINAL_ENGINE", "auto"),
         "metrics": {
-            "overall": 95.3,
-            "v2_extra40": 86.05,
-            "hpc_20": 94.4,
-            "combined_100": 91.42,
-            "exec_pass": "82/82 (100.0%)",
+            "overall": 90.8,
+            "v2_extra40": 80.8,
+            "hpc_20": 93.0,
+            "stress_20": 97.0,
+            "combined_120": 88.87,
+            "exec_pass": "96/98 (98.0%)",
             "domains": {
-                "ai_infra": 89.2,
-                "linux_ebpf": 95.2,
-                "k8s_ops": 96.8,
-                "infra_dev": 100.0,
-                "hpc_slurm": 97.6,
-                "hpc_perf": 97.6,
+                "ai_infra": 89.0,
+                "linux_ebpf": 100.0,
+                "k8s_ops": 96.0,
+                "infra_dev": 98.0,
+                "hpc_supercomputing": 97.0,
+                "stress_20": 97.0,
             },
         },
     },
@@ -732,12 +735,15 @@ class JobStore:
         if cfg.get("engine") == "vllm":
             upstream_payload["stream_options"] = {"include_usage": True}
             if enable_thinking:
-                # Qwen4 reasoning sampling parameters prevent circular self-doubt loops
+                # Reasoning sampling parameters prevent circular self-doubt loops
                 upstream_payload["top_p"] = 0.95
                 upstream_payload["top_k"] = 20
-                upstream_payload["presence_penalty"] = 0.5
+                upstream_payload["presence_penalty"] = 0.6
                 if thinking_budget and thinking_budget > 0:
                     upstream_payload["thinking_token_budget"] = thinking_budget
+            else:
+                # Official Qwen3.5 GatedDeltaNet non-thinking loop guard
+                upstream_payload["presence_penalty"] = 0.8
 
         conn = None
         in_reasoning_field = False

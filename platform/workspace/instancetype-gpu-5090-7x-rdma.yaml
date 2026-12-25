@@ -1,0 +1,20 @@
+# InstanceType for 2-node × 7-GPU = 14× RTX 5090 multi-node RDMA training on bz1-dev1.
+# Sized specifically to fit alongside a 1-GPU workload on gn-10-243-145-106 (leaving ~5+ CPU
+# cores and ~64+ GiB RAM headroom on 106 while giving Rank 0 750 GiB Host RAM for 233 GiB
+# Qwen3.5-122B-A10B BF16 cpu_ram_efficient_loading and CPU LoRA merges).
+apiVersion: workspace.scclabs.dev/v1alpha1
+kind: InstanceType
+metadata:
+  name: gpu-5090-7x-rdma
+spec:
+  cpu: "56"
+  displayName: 7×NVIDIA-GeForce-RTX-5090 RDMA (56C / 750Gi)
+  gpu: 7
+  gpuModel: NVIDIA-GeForce-RTX-5090
+  memory: 750Gi
+  rdma:
+    annotations:
+      k8s.v1.cni.cncf.io/networks: spiderpool/hca
+    mode: Multus
+    resources:
+      rdma/hca: "1"

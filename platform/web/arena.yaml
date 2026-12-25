@@ -1,4 +1,4 @@
-# Side-by-Side Comparison Web Arena (`Base Qwen/Qwen4-35B-A3B` vs `Infra-LLM v3`)
+# Side-by-Side Comparison Web Arena (`Base Qwen/Qwen3.5-122B-A10B` vs `Infra-LLM v5 122B-A10B`)
 # ConfigMap `infra-llm-arena-app` is populated from `web/server.py`, `web/rag.py`, `web/web_search.py`, and `web/static/index.html`
 # via `kubectl -n infra-llm create configmap infra-llm-arena-app --from-file=server.py=web/server.py --from-file=rag.py=web/rag.py --from-file=web_search.py=web/web_search.py --from-file=index.html=web/static/index.html --dry-run=client -o yaml | kubectl apply -f -`.
 apiVersion: apps/v1
@@ -50,15 +50,15 @@ spec:
             - name: WEB_SEARCH_ENABLED
               value: "1"
             - name: BASE_API_URL
-              value: "http://qwen4-35b-a3b-base.infra-llm.svc.cluster.local:8000"
+              value: "http://qwen35-122b-base.infra-llm.svc.cluster.local:8000"
             - name: BASE_MODEL_ID
-              value: "qwen4-35b-a3b-base"
+              value: "qwen35-122b-base"
             - name: BASE_ENGINE
               value: "vllm"
             - name: FINAL_API_URL
-              value: "http://qwen4-35b-a3b-eval.infra-llm.svc.cluster.local:8000"
+              value: "http://infra-llm-v5-122b.infra-llm.svc.cluster.local:8000"
             - name: FINAL_MODEL_ID
-              value: "infra-llm-qwen4-35b-a3b"
+              value: "infra-llm-v5-qwen35-122b-a10b"
             - name: FINAL_ENGINE
               value: "vllm"
             - name: UPSTREAM_TIMEOUT

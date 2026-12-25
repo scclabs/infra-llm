@@ -7,7 +7,7 @@ metadata:
 spec:
   displayName: Infra-LLM Verified CoT & Agentic Troubleshooting Corpus
   category: LLM-SFT
-  defaultVersion: v6
+  defaultVersion: v7
   tags:
     - infra
     - linux
@@ -49,3 +49,8 @@ spec:
       size: 39.3MiB
       fileCount: 4
       publishedAt: "2026-12-22T01:36:31Z"
+    - version: v7
+      state: Ready
+      size: 91.2MiB
+      fileCount: 4
+      publishedAt: "2026-12-24T17:15:00Z"

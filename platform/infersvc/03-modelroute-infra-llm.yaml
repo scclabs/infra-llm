@@ -1,5 +1,5 @@
-# Expose the logical model name `infra-llm/qwen4-35b-a3b` through the shared
-# Gateway API (`gateway-system/shared`, sectionName `https`) using a single-level
+# Expose the logical model name `infra-llm/qwen35-122b-a10b` (Infra-LLM v5 122B-A10B Champion)
+# through the shared Gateway API (`gateway-system/shared`, sectionName `https`) using a single-level
 # hostname covered by the cluster wildcard TLS certificate (`*.dev1.bz1.paratera.com`).
 apiVersion: infer.scclabs.dev/v1alpha1
 kind: ModelRoute
@@ -7,7 +7,7 @@ metadata:
   name: infra-llm-route
   namespace: infra-llm
 spec:
-  modelName: infra-llm/qwen4-35b-a3b
+  modelName: infra-llm/qwen35-122b-a10b
   visibility: Public
   requestTimeoutSeconds: 900
   backendRequestTimeoutSeconds: 900
@@ -18,7 +18,7 @@ spec:
     - infra-llm.dev1.bz1.paratera.com
   backends:
     - serviceRef:
-        name: qwen4-35b-a3b-eval
+        name: infra-llm-v5-122b
       # agentgateway on bz1-dev1 does not enable the GAIE InferencePool extension
       backendKind: Service
       weight: 100

@@ -1,0 +1,29 @@
+# Declarative ModelSyncJob to fetch Qwen/Qwen3.5-122B-A10B (122B total / 10B active MoE, BF16,
+# Apache-2.0, 233.0 GiB, 39 shards) from ModelScope domestic CDN into ModelDock's `public-vast`
+# all-flash pool and register ClusterModel `qwen35-122b-a10b:v1`.
+apiVersion: modeldock.scclabs.dev/v1alpha1
+kind: ModelSyncJob
+metadata:
+  name: sync-qwen35-122b-a10b-v1
+  namespace: modeldock-system
+spec:
+  modelName: qwen35-122b-a10b
+  displayName: Qwen3.5-122B-A10B (MoE 122B/10B, BF16, Apache-2.0)
+  category: VLM
+  artifactType: FullWeight
+  poolRef: public-vast
+  version: v1
+  setDefault: true
+  serviceAccountName: modeldock-publisher
+  ttlSecondsAfterFinished: 86400
+  options:
+    concurrency: 8
+    dedup: true
+  source:
+    provider: ModelScope
+    repoID: Qwen/Qwen3.5-122B-A10B
+    revision: master
+  rwVolumeSource:
+    nfs:
+      server: cs1.vast1.bz1.paratera.com
+      path: /dev1/fs1/pvc-bc89eddd-d7c3-415c-9132-1793ac685027

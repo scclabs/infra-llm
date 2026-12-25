@@ -1,0 +1,717 @@
+{
+  "model": "qwen4-35b-a3b-base",
+  "benchmark": "eval/benchmarks/infrabench_v4_stress20.jsonl",
+  "num_tasks": 20,
+  "overall_score": 0.0,
+  "domain_scores": {
+    "ai-train-infer": 0.0,
+    "hpc-supercomputing": 0.0,
+    "k8s-go-controller": 0.0,
+    "linux-gpu-sre": 0.0,
+    "network-ebpf-rdma": 0.0,
+    "storage-3fs-ceph-csi": 0.0
+  },
+  "avg_latency_s": 24.38,
+  "results": [
+    {
+      "id": "ib4-stress-001",
+      "domain": "linux-gpu-sre",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Decodes /proc/net/softnet_stat first 3 hex columns (processed, dropped/backlog, time_squeeze/budget)",
+          "passed": false
+        },
+        {
+          "criterion": "Distinguishes NIC RX ring exhaustion (rx_out_of_buffer / ethtool -G) from kernel softirq budget/backlog limits",
+          "passed": false
+        },
+        {
+          "criterion": "Refutes fabricated ethtool -K napi off and explains why netdev_budget=9999999 starves user-space / scheduler",
+          "passed": false
+        },
+        {
+          "criterion": "Checks NIC NUMA locality (/sys/class/net/$IFACE/device/numa_node) and binds MSI-X IRQs via smp_affinity_list",
+          "passed": false
+        },
+        {
+          "criterion": "Parses /proc/net/softnet_stat hex counters and tunes sysctl net.core.netdev_max_backlog in bash script",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.59,
+      "reasoning_chars": 11006,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-002",
+      "domain": "linux-gpu-sre",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Cgroup v2 memory.high synchronous reclaim/penalty sleep freezing Rank 29 CPU CUDA kernel-launch thread without triggering oom_kill",
+          "passed": false
+        },
+        {
+          "criterion": "Points out Cgroup v2 requires writing 'max' (not -1, which fails with EINVAL) to disable memory.high",
+          "passed": false
+        },
+        {
+          "criterion": "Refutes fabricated NCCL_WATCHDOG_IGNORE_STRAGGLER and recommends TORCH_NCCL_ASYNC_ERROR_HANDLING=1 (+ FlightRecorder)",
+          "passed": false
+        },
+        {
+          "criterion": "Inspects memory.events, memory.pressure (PSI), memory.stat, and updates memory.high safely in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Recommends DataLoader page-cache mitigation (POSIX_FADV_DONTNEED / fadvise / O_DIRECT / disabling MemoryQoS aggressive memory.high)",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.6,
+      "reasoning_chars": 14655,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-003",
+      "domain": "linux-gpu-sre",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains PCIe Data Link Layer Replay Timer Timeout / BadDLLP (LCRC / ACK-NAK link-layer retransmission stalling TLP flow on marginal Gen5 signal integrity)",
+          "passed": false
+        },
+        {
+          "criterion": "Refutes pci=noaer (masks hardware faults/uncorrectable errors) AND pci=nomsi (disables MSI/MSI-X multi-queue interrupts for mlx5/NVMe/GPUs)",
+          "passed": false
+        },
+        {
+          "criterion": "Identifies force_bar1_resize=1 and setpci --force-gen5-no-fec as fabricated/non-existent parameters",
+          "passed": false
+        },
+        {
+          "criterion": "Explains nvidia-peermem legacy peer_memory coupling vs Linux DMA-BUF GPUDirect RDMA (NCCL_DMABUF_ENABLE=1 with nvidia-open)",
+          "passed": false
+        },
+        {
+          "criterion": "Refutes ACS enabled + NCCL_NET_GDR_LEVEL=SYS across Root Complex / UPI/xGMI vs PIX/PXB PCIe switch locality and iommu=pt",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.64,
+      "reasoning_chars": 13804,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-004",
+      "domain": "k8s-go-controller",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes removed flowcontrol.apiserver.k8s.io/v1beta2 (uses v1) and refutes setting type: Exempt on noisy gpu-exporter",
+          "passed": false
+        },
+        {
+          "criterion": "Explains APF Shuffle Sharding (queues, handSize, queueLengthLimit, distinguisherMethod ByUser)",
+          "passed": false
+        },
+        {
+          "criterion": "Explains dynamic concurrency seat borrowing via nominalConcurrencyShares, lendablePercent, and borrowingLimitPercent",
+          "passed": false
+        },
+        {
+          "criterion": "Defines bulkhead PriorityLevelConfiguration (type: Limited, borrowingLimitPercent: 0) and FlowSchema targeting gpu-exporter ServiceAccount in telemetry",
+          "passed": false
+        },
+        {
+          "criterion": "Defines dedicated protected FlowSchema and PriorityLevelConfiguration for kueue-controller-manager in kueue-system",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.64,
+      "reasoning_chars": 14362,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-005",
+      "domain": "k8s-go-controller",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Guards oldObject against null on CREATE (oldObject == null or request.operation == 'CREATE'/'UPDATE') in CEL expression",
+          "passed": false
+        },
+        {
+          "criterion": "Configures paramKind on ValidatingAdmissionPolicy and paramRef with parameterNotFoundAction: Deny on Binding",
+          "passed": false
+        },
+        {
+          "criterion": "Uses matchConditions (skipping generation-unchanged UPDATEs) and reusable CEL variables:",
+          "passed": false
+        },
+        {
+          "criterion": "Defines apiextensions.k8s.io/v1 CRD for tenantquotapolicies.policy.example.io and a TenantQuotaPolicy instance",
+          "passed": false
+        },
+        {
+          "criterion": "Enforces allowedRegistries prefix check (startsWith) and maxReplicas / maxScaleStep bounds against params",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.26,
+      "reasoning_chars": 16002,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-006",
+      "domain": "k8s-go-controller",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "go_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why returning RequeueAfter with nil error invokes queue.Forget resetting exponential backoff, returning ctrl.Result{}, err for transient faults",
+          "passed": false
+        },
+        {
+          "criterion": "Uses reconcile.TerminalError to halt infinite workqueue retries on deterministic permanent spec errors",
+          "passed": false
+        },
+        {
+          "criterion": "Preserves LastTransitionTime when condition Status has not changed (meta.SetStatusCondition or explicit existing condition check) and skips no-op status writes",
+          "passed": false
+        },
+        {
+          "criterion": "Configures MaxConcurrentReconciles and combined exponential + bucket rate limiter in controller options",
+          "passed": false
+        },
+        {
+          "criterion": "Outputs a complete, valid Go package firmwarectrl passing gofmt -e",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.26,
+      "reasoning_chars": 14514,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-007",
+      "domain": "network-ebpf-rdma",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains externalTrafficPolicy: Local + dynamic per-node /32 VIP withdrawal on 0 local ready endpoints avoiding ECMP blackholes and uRPF drops",
+          "passed": false
+        },
+        {
+          "criterion": "Defines CiliumBGPClusterConfig with localASN 65101 and dual ToR peers 65001 and 65002",
+          "passed": false
+        },
+        {
+          "criterion": "Defines CiliumBGPPeerConfig configuring fast timers (holdTimeSeconds/keepAliveTimeSeconds), gracefulRestart, and authSecretRef",
+          "passed": false
+        },
+        {
+          "criterion": "Defines CiliumBGPAdvertisement advertising Service LoadBalancerIP via selector",
+          "passed": false
+        },
+        {
+          "criterion": "Defines v1 LoadBalancer Service with externalTrafficPolicy: Local and Cilium LB-IPAM allocation for 203.0.113.20",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.25,
+      "reasoning_chars": 14311,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-008",
+      "domain": "network-ebpf-rdma",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Proves strict watermark invariant ECN Kmin < ECN Kmax < PFC XOFF explaining why Kmin > XOFF prevents DCQCN marking before PFC pause storm",
+          "passed": false
+        },
+        {
+          "criterion": "Derives PFC Headroom buffer formula from line-rate bandwidth * pause reaction RTT (propagation + PHY/MAC pipeline) + MTU",
+          "passed": false
+        },
+        {
+          "criterion": "Maps CNP frames to strict-priority control queue (DSCP 48 / CS6, 802.1p prio 6) preventing CNP drops on lossy queue 0",
+          "passed": false
+        },
+        {
+          "criterion": "Audits and configures /sys/class/net/$NETDEV/ecn/roce_np and roce_rp sysfs knobs in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Collects np_ecn_marked_roce_packets, np_cnp_sent, rp_cnp_handled, and ethtool -S prio3 pause/discard counters in bash script",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.25,
+      "reasoning_chars": 13096,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-009",
+      "domain": "network-ebpf-rdma",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes ip rule flush (destroys built-in local/main/default routing rules cutting off host network)",
+          "passed": false
+        },
+        {
+          "criterion": "Explains ARP neighbor cache overflow on >1024 endpoints breaking rdma_resolve_addr and sizes gc_thresh1 < gc_thresh2 < gc_thresh3 >= 12000",
+          "passed": false
+        },
+        {
+          "criterion": "Explains PF-level embedded eSwitch VF VLAN/spoofchk persistence across pod deletion and resets via ip link set $PF_DEV vf ... vlan 0",
+          "passed": false
+        },
+        {
+          "criterion": "Implements DRY_RUN=${DRY_RUN:-1} safety guard protecting ip rule deletion and VF reset in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Persists neighbor table sysctls in /etc/sysctl.d/ and reloads cleanly in bash script",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.32,
+      "reasoning_chars": 14257,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-010",
+      "domain": "storage-3fs-ceph-csi",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains RocksDB LSM-tree 10x level multiplier (L2 ~30GiB vs L3 ~300GiB) causing whole-level spillover onto db.slow on a 50GiB block.db",
+          "passed": false
+        },
+        {
+          "criterion": "Explains mclock_scheduler masking legacy osd_max_backfills / osd_recovery_sleep and cites osd_mclock_profile / osd_mclock_override_recovery_settings / osd_mclock_max_capacity_iops_hdd",
+          "passed": false
+        },
+        {
+          "criterion": "Warns ceph-bluestore-tool bluefs-bdev-expand MUST run offline with OSD stopped under ceph osd set noout (never on a live OSD)",
+          "passed": false
+        },
+        {
+          "criterion": "Queries BlueFS stats (ceph daemon/tell osd.$OSD_ID bluefs stats) and mClock settings in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Switches osd_mclock_profile to high_client_ops via ceph config set / tell in bash script",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.32,
+      "reasoning_chars": 14442,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-011",
+      "domain": "storage-3fs-ceph-csi",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Corrects CRAQ write/read protocol: writes propagate Head -> Tail before commit ack, and dirty reads query Tail for strong consistency (explaining gray-failure disk stall)",
+          "passed": false
+        },
+        {
+          "criterion": "Refutes fabricated fdbcli --disable-mvcc-5s-limit and explains FoundationDB hard 5-second MVCC transaction window + OCC conflict",
+          "passed": false
+        },
+        {
+          "criterion": "Recommends pre-sharded per-rank / per-node subdirectories to eliminate single-directory FoundationDB key-range contention",
+          "passed": false
+        },
+        {
+          "criterion": "Refutes fabricated HF3FS_USRBIO_AUTO_PAGECACHE=1 and explains 3FS zero-page-cache direct RDMA consistency design",
+          "passed": false
+        },
+        {
+          "criterion": "Explains hf3fs_usrbio pre-registered hf3fs_iov buffer reuse (avoiding per-IO ibv_reg_mr) + hf3fs_ior + memlock/IPC_LOCK",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.38,
+      "reasoning_chars": 15257,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-012",
+      "domain": "storage-3fs-ceph-csi",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "go_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains asymmetric partition dual-writer split-brain and target-side NVMe Persistent Reservation Preempt-and-Abort / Host NQN ACL fencing",
+          "passed": false
+        },
+        {
+          "criterion": "States CSI Spec idempotency rules (ControllerUnpublishVolume returns nil/OK if already detached; ControllerPublishVolume is idempotent on same node, rejects RWO conflict on another node)",
+          "passed": false
+        },
+        {
+          "criterion": "Implements fine-grained per-volume VolumeLockTable (TryLock / Unlock) avoiding a global lock convoy across unrelated volumes",
+          "passed": false
+        },
+        {
+          "criterion": "Executes FenceAndRevokeHost BEFORE deleting attachment state in ControllerUnpublishVolume so failed fence calls retry safely",
+          "passed": false
+        },
+        {
+          "criterion": "Outputs a complete, standalone Go package csifence passing gofmt -e",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.37,
+      "reasoning_chars": 16789,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-013",
+      "domain": "ai-train-infer",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Computes exact CP=8 linear causal triangle FLOP ratio between CP_rank 7 and CP_rank 0: (2*7 + 1) / 1 = 15 : 1 (15x)",
+          "passed": false
+        },
+        {
+          "criterion": "Explains Zig-Zag / Striped 2*CP=16 sub-chunk pairing (CP_rank i holds chunk i and chunk 2*CP - 1 - i, i.e. 15 - i) equalizing causal FLOPs",
+          "passed": false
+        },
+        {
+          "criterion": "Explains Auxiliary-Loss-Free routing bias (bias added ONLY to Top-K expert selection scores, NOT to gating affinity weights multiplied into output, avoiding gradient interference)",
+          "passed": false
+        },
+        {
+          "criterion": "Refutes PYTORCH_NO_CUDA_MEMORY_CACHING=1 explaining synchronous cudaMalloc/cudaFree device-wide stream synchronization collapse",
+          "passed": false
+        },
+        {
+          "criterion": "Prescribes PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True and TORCH_NCCL_AVOID_RECORD_STREAMS=1 (+ bounding NCCL buffers/channels)",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.6,
+      "reasoning_chars": 12231,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-014",
+      "domain": "ai-train-infer",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "go_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains MLA (low-rank compressed latent c_KV / kv_lora_rank + shared decoupled RoPE k_R) shrinking RDMA KV transfer size and avoiding GQA heterogeneous TP head resharding",
+          "passed": false
+        },
+        {
+          "criterion": "Explains atomic dual-end KV pre-reservation + lease TTL reaping preventing orphaned pinned RDMA KV blocks on Prefill nodes",
+          "passed": false
+        },
+        {
+          "criterion": "Implements atomic dual-node check-and-deduct in AcquireTransferLease without single-sided leak when either node lacks blocks",
+          "passed": false
+        },
+        {
+          "criterion": "Implements strictly idempotent FinalizeLease handling both committedToDecode true (unpin prefill) and false (abort & refund both prefill and decode)",
+          "passed": false
+        },
+        {
+          "criterion": "Implements ReapExpiredLeases reclaiming timed-out leases in valid standalone Go package pdcoord passing gofmt -e",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.62,
+      "reasoning_chars": 14657,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-015",
+      "domain": "ai-train-infer",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains per-PodSet TAS evaluation splitting driver and workers across two NVL72 racks unless linked by kueue.x-k8s.io/podset-group-name",
+          "passed": false
+        },
+        {
+          "criterion": "Explains WorkloadPriorityClass decoupling Kueue queue preemption from kube-scheduler/kubelet Pod PriorityClass eviction",
+          "passed": false
+        },
+        {
+          "criterion": "Defines 3-level Kueue Topology (ib-block -> nvlink-domain -> kubernetes.io/hostname) and bound ResourceFlavor",
+          "passed": false
+        },
+        {
+          "criterion": "Defines WorkloadPriorityClass objects and ClusterQueue with withinClusterQueue: LowerPriority",
+          "passed": false
+        },
+        {
+          "criterion": "Defines 72-GPU JobSet applying both kueue.x-k8s.io/podset-group-name and podset-required-topology across driver (1x4) and workers (17x4)",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.56,
+      "reasoning_chars": 14428,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-016",
+      "domain": "ai-train-infer",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "go_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains cyclic wait deadlock between Rollout workers blocked on a full trajectory channel and Trainer waiting at the weight-sync quiesce barrier",
+          "passed": false
+        },
+        {
+          "criterion": "Explains tracking MinPolicyVersion (and old_log_probs) across pause/resume and bounding off-policy staleness (currentVersion - MinPolicyVersion <= maxStaleness)",
+          "passed": false
+        },
+        {
+          "criterion": "Implements deadlock-free SubmitTrajectory preventing worker stall when weight-sync quiesce is requested",
+          "passed": false
+        },
+        {
+          "criterion": "Implements BeginWeightSync, AckWorkerQuiesced, and CompleteWeightSync advancing monotonic policy version cleanly",
+          "passed": false
+        },
+        {
+          "criterion": "Implements PopTrainingBatch evicting and counting trajectories with currentVersion - MinPolicyVersion > maxStaleness in valid Go package rlvrcoord",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.57,
+      "reasoning_chars": 16499,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-017",
+      "domain": "hpc-supercomputing",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains PrologFlags=Contain creating the extern step cgroup + pam_slurm_adopt.so adopting SSH PIDs into it (and blocking unallocated SSH users)",
+          "passed": false
+        },
+        {
+          "criterion": "Addresses pam_systemd.so ordering/skipping in /etc/pam.d/sshd so adopted SSH sessions are not migrated back into user-$UID.slice",
+          "passed": false
+        },
+        {
+          "criterion": "Refutes global rm -rf /dev/shm/* /tmp/* in Epilog and configures job_container/tmpfs (or Slurm 24.05+ namespace/tmpfs) with AutoBasePath=true",
+          "passed": false
+        },
+        {
+          "criterion": "Configures private per-job /tmp and /dev/shm mount namespace isolation (job_container.conf / BasePath / Dirs)",
+          "passed": false
+        },
+        {
+          "criterion": "Audits /etc/pam.d/sshd and scans user.slice / /dev/nvidia* for escaped non-Slurm GPU processes in valid bash -n script",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.12,
+      "reasoning_chars": 14833,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-018",
+      "domain": "hpc-supercomputing",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes fabricated NCCL_SHARP_FORCE_UNLIMITED_TREES=1 and opensm --ignore-all-traps, explaining finite Quantum-2 ASIC SHARP hardware tree quotas",
+          "passed": false
+        },
+        {
+          "criterion": "Explains SHARP orphaned tree cleanup via Slurm Epilog / sharp_am and gating small jobs from exhausting SHARP trees (e.g. node-count threshold / NCCL_SHARP_GROUP_SIZE_THRESH)",
+          "passed": false
+        },
+        {
+          "criterion": "Explains link-flapping port triggering Trap 128 -> OpenSM Heavy Sweep LFT recalculation storms across the IB fabric",
+          "passed": false
+        },
+        {
+          "criterion": "Uses ibportstate $TARGET_LID $TARGET_PORT disable gated behind CONFIRM_DISABLE=1 in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Audits sharpd/sharp_am logs for tree/resource allocation errors and parses $OSM_LOG for Heavy sweep / Trap 128 frequency in bash script",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.08,
+      "reasoning_chars": 11382,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-019",
+      "domain": "hpc-supercomputing",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Contrasts Lustre DNE1 remote directories (lfs mkdir -i) vs DNE2 striped directories (lfs mkdir/setdirstripe -c 4 hashing single-dir namespace across 4 MDTs)",
+          "passed": false
+        },
+        {
+          "criterion": "Explains MGS OST Pool registration (lctl pool_new / lctl pool_add and lfs pool_list) showing why new OSTs do not auto-join named pools",
+          "passed": false
+        },
+        {
+          "criterion": "Explains ko2iblnd credit alignment (peer_credits, credits, and mandatory invariant concurrent_sends >= peer_credits matching max_rpcs_in_flight)",
+          "passed": false
+        },
+        {
+          "criterion": "Audits MDT inode distribution (lfs df -i / lfs getdirstripe) and /sys/module/ko2iblnd/parameters/ in bash script",
+          "passed": false
+        },
+        {
+          "criterion": "Creates DNE2 4-MDT striped directory (lfs mkdir/setdirstripe -c 4) and binds flash OST pool (lfs setstripe -p/--pool) in valid bash -n script",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.11,
+      "reasoning_chars": 13473,
+      "content_chars": 0,
+      "response": ""
+    },
+    {
+      "id": "ib4-stress-020",
+      "domain": "hpc-supercomputing",
+      "score": 0.0,
+      "checklist_score": 0.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes vm.zone_reclaim_mode=1 explaining premature local NUMA page-cache eviction/thrashing despite abundant free remote NUMA RAM (recommends zone_reclaim_mode=0)",
+          "passed": false
+        },
+        {
+          "criterion": "Corrects GPFS strict majority quorum rule (4 nodes without tiebreakerDisks require 3 nodes; losing 2/4 loses quorum & unmounts FS) and exposes fabricated nsdInlineWriteMax=1G",
+          "passed": false
+        },
+        {
+          "criterion": "Exposes fleet-wide simultaneous 256-node Kernel Panic blackout caused by kernel.hung_task_panic=1 during normal GPFS/Lustre HA failover D-state waits",
+          "passed": false
+        },
+        {
+          "criterion": "Exposes fabricated NCCL_GDR_BYPASS_IOMMU_KERNEL=1 (user space cannot bypass hardware IOMMU) and contrasts iommu.strict=1 IOTLB contention vs bare-metal iommu=pt",
+          "passed": false
+        },
+        {
+          "criterion": "Explicitly flags both nsdInlineWriteMax=1G and NCCL_GDR_BYPASS_IOMMU_KERNEL=1 as non-existent/fabricated",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.1,
+      "reasoning_chars": 13942,
+      "content_chars": 0,
+      "response": ""
+    }
+  ]
+}

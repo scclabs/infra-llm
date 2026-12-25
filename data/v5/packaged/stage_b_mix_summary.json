@@ -1,0 +1,43 @@
+{
+  "benchmarks_checked": 120,
+  "train_total": 2450,
+  "train_carbon": 1225,
+  "train_replay": 1225,
+  "train_by_mode": {
+    "think": 1225,
+    "direct": 1225
+  },
+  "train_by_domain": {
+    "ai_infra": 1225,
+    "hpc": 263,
+    "storage": 150,
+    "training": 150,
+    "k8s_core": 136,
+    "agent_infra": 130,
+    "inference": 130,
+    "network": 127,
+    "linux_os": 62,
+    "gpu_sre": 57,
+    "observability": 20
+  },
+  "val_total": 98,
+  "val_carbon": 84,
+  "val_replay": 14,
+  "val_by_mode": {
+    "think": 48,
+    "direct": 50
+  },
+  "val_by_domain": {
+    "ai_infra": 59,
+    "hpc": 6,
+    "k8s_core": 4,
+    "linux_os": 4,
+    "inference": 4,
+    "observability": 4,
+    "agent_infra": 4,
+    "training": 4,
+    "gpu_sre": 3,
+    "network": 3,
+    "storage": 3
+  }
+}

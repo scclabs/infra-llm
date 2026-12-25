@@ -876,8 +876,8 @@
       <div class="logo">IL</div>
       <span class="brand-name">Infra-LLM</span>
       <button type="button" class="status-group" id="btn-status-modal" title="查看模型健康与 InfraBench 100 题纯权重零 RAG 基准">
-        <span class="st-item"><span class="dot" id="dot-base"></span>Base</span>
-        <span class="st-item"><span class="dot" id="dot-final"></span>v4</span>
+        <span class="st-item"><span class="dot" id="dot-base"></span>Base 122B</span>
+        <span class="st-item"><span class="dot" id="dot-final"></span>v5 122B</span>
         <span class="hide-sm" style="color:var(--accent);font-weight:600;">91.4%</span>
       </button>
     </div>
@@ -904,38 +904,37 @@
   <div class="modal-backdrop" id="bench-modal">
     <div class="modal" role="dialog" aria-label="模型状态与评测基准">
       <div class="modal-head">
-        <h3>InfraBench 100 题零 RAG 纯权重基准 & 线上服务</h3>
+        <h3>InfraBench 120 题零 RAG 纯权重基准 & 线上服务</h3>
         <button type="button" class="icon-btn square" id="btn-close-modal">✕</button>
       </div>
       <div class="bench-kpis">
         <div class="bench-kpi">
-          <div class="bench-kpi-l">v4 100 题纯权重 (零 RAG)</div>
-          <div class="bench-kpi-v">91.42%</div>
-          <div class="bench-kpi-s">Base 76.44% (+14.98) · v3 89.49%</div>
+          <div class="bench-kpi-l">v5 122B Stress-20 新难题</div>
+          <div class="bench-kpi-v">97.00%</div>
+          <div class="bench-kpi-s">Base 90.15% (+6.85) · v4 35B 92.40%</div>
         </div>
         <div class="bench-kpi">
-          <div class="bench-kpi-l">代码可执行通过率</div>
-          <div class="bench-kpi-v">100.0%</div>
-          <div class="bench-kpi-s">82/82 全通过 (Base 51/82 = 62.2%)</div>
+          <div class="bench-kpi-l">代码可执行通过率 (120 题)</div>
+          <div class="bench-kpi-v">98.0%</div>
+          <div class="bench-kpi-s">96/98 通过 (Base 122B 88/98 = 89.8%)</div>
         </div>
         <div class="bench-kpi">
-          <div class="bench-kpi-l">InfraBench v1 / HPC-20</div>
-          <div class="bench-kpi-v">95.3% / 94.4%</div>
-          <div class="bench-kpi-s">零 RAG 逼近 Carbon 97.2%</div>
+          <div class="bench-kpi-l">120 题纯权重总均分</div>
+          <div class="bench-kpi-v">88.87%</div>
+          <div class="bench-kpi-s">Base 122B 84.34% (+4.53 pp)</div>
         </div>
       </div>
       <table class="bench-table">
         <thead>
-          <tr><th>评测集 / 领域 (纯权重零 RAG)</th><th>Base</th><th>v3 裸权重</th><th>v4 冠军权重</th></tr>
+          <tr><th>评测集 (纯权重零 RAG, T=0.0)</th><th>Base 122B</th><th>v5 Stage B</th><th>v5 122B 最终版</th></tr>
         </thead>
         <tbody>
-          <tr><td>InfraBench v1 (40 题)</td><td>76.8%</td><td>94.0%</td><td class="pos">95.3% (32/32)</td></tr>
-          <tr><td>InfraBench v2 Extra-40 (10 域)</td><td>74.4%</td><td>82.8%</td><td class="pos">86.1% (34/34)</td></tr>
-          <tr><td>InfraBench-HPC 20 (Slurm/IB/Lustre)</td><td>79.8%</td><td>93.8%</td><td class="pos">94.4% (16/16)</td></tr>
-          <tr><td><strong>100 题纯权重总均分</strong></td><td>76.4%</td><td>89.5%</td><td class="pos"><strong>91.42% (82/82)</strong></td></tr>
-          <tr><td>v1 · Go/IaC &amp; K8s 运维调度</td><td>77.2%</td><td>96.2%</td><td class="pos">98.4% (Go 100%)</td></tr>
-          <tr><td>HPC · Slurm 控制面 &amp; 性能基准</td><td>82.0%</td><td>96.4%</td><td class="pos">97.6%</td></tr>
-          <tr><td>平均单题延迟 (vLLM TP=4)</td><td>35.7s</td><td>14.4s</td><td class="pos">9.4s (3.8×)</td></tr>
+          <tr><td>InfraBench v1 (40 题)</td><td>89.70%</td><td>91.70%</td><td class="pos">90.80% (Linux 100%)</td></tr>
+          <tr><td>InfraBench v2 Extra-40 (10 域)</td><td>72.25%</td><td>73.00%</td><td class="pos">80.80% (+8.55 · 34/34)</td></tr>
+          <tr><td>InfraBench-HPC 20 (Slurm/IB/Lustre)</td><td>92.00%</td><td>92.20%</td><td class="pos">93.00% (16/16)</td></tr>
+          <tr><td><strong>InfraBench v4 Stress-20 (高难长尾)</strong></td><td>90.15%</td><td>95.60%</td><td class="pos"><strong>97.00% (+6.85 · 16/16)</strong></td></tr>
+          <tr><td><strong>120 题纯权重总均分</strong></td><td>84.34%</td><td>86.20%</td><td class="pos"><strong>88.87% (+4.53 · 96/98)</strong></td></tr>
+          <tr><td>v5 架构亮点</td><td colspan="3">Qwen3.5-122B-A10B · 全部 256 路由专家 LoRA (2.78B) · 16.04M CPT + 真 Carbon 蒸馏 + 抗复读 RLVR-DPO</td></tr>
         </tbody>
       </table>
       <div id="modal-live-status" style="font-size:12px;color:var(--fg-muted);display:flex;flex-direction:column;gap:4px;"></div>
@@ -944,9 +943,9 @@
 
   <main>
     <section class="welcome" id="welcome">
-      <div class="welcome-badge">Qwen4-35B-A3B · 零 RAG 纯参数化 · 100 题 91.42% · 82/82 代码全通过</div>
-      <h1>Base vs Infra-LLM v4</h1>
-      <p>全量参数化内化 Linux、K8s、Cilium/RDMA、Lustre/GPFS/Ceph/3FS、AI 调度、GPU 运维、训练/推理、Agent 沙箱与超算 <strong>HPC（Slurm / InfiniBand / OpenMPI 5 / UCX / Pyxis / Spack）</strong>知识，开箱即用无需 RAG；同时保留可选 <strong>🌐 联网搜索</strong> 应对最新 Release/CVE 查询。</p>
+      <div class="welcome-badge">Qwen3.5-122B-A10B · 全 256 路由专家蒸馏 · 零 RAG · Stress-20 97.0% · 96/98 代码通过</div>
+      <h1>Base 122B vs Infra-LLM v5</h1>
+      <p>基于 <strong>Qwen3.5-122B-A10B</strong> 在 14×RTX 5090 (RoCEv2) 上完成 16.04M Token 全路由专家 CPT + 真 Gemini Carbon 双模式蒸馏 + 抗复读 On-Policy RLVR-DPO，纯权重内化 Linux、K8s、Cilium/RDMA、Lustre/GPFS/Ceph/3FS、GPU 运维、训练/推理、Agent 沙箱与超算 <strong>HPC</strong> 知识，开箱即用无需 RAG；并支持可选 <strong>🌐 联网搜索</strong>。</p>
       <div class="preset-grid" id="preset-grid"></div>
     </section>
 
@@ -960,8 +959,8 @@
           <span>对比模式</span>
           <select id="sel-mode">
             <option value="both" selected>双模型同时对比</option>
-            <option value="final">仅 Infra-LLM v4</option>
-            <option value="base">仅 Base Qwen4</option>
+            <option value="final">仅 Infra-LLM v5 (122B)</option>
+            <option value="base">仅 Base Qwen3.5-122B</option>
           </select>
         </div>
         <div class="set-row">
@@ -998,7 +997,7 @@
           <textarea
             id="prompt-input"
             rows="1"
-            placeholder="输入 Linux / K8s / 存储 / RDMA / AI Infra / Agent / HPC (Slurm/IB/Lustre) 问题，对比 Base 与 v4…"
+            placeholder="输入 Linux / K8s / 存储 / RDMA / AI Infra / Agent / HPC (Slurm/IB/Lustre) 问题，对比 Base 122B 与 v5…"
           ></textarea>
           <button type="button" class="send-btn" id="btn-action" title="发送对比">↑</button>
         </div>
@@ -1424,10 +1423,10 @@
       tabBar.innerHTML = `
         <div class="seg-control">
           <button type="button" class="seg-btn active" data-key="final">
-            Infra-LLM v4 <span class="seg-mini" id="seg-mini-${turn.id}-final">…</span>
+            Infra-LLM v5 <span class="seg-mini" id="seg-mini-${turn.id}-final">…</span>
           </button>
           <button type="button" class="seg-btn" data-key="base">
-            Base Qwen4 <span class="seg-mini" id="seg-mini-${turn.id}-base">…</span>
+            Base 122B <span class="seg-mini" id="seg-mini-${turn.id}-base">…</span>
           </button>
         </div>
         <button type="button" class="stack-toggle" title="切换上下并排显示">并排</button>
@@ -1475,8 +1474,8 @@
         <div class="card-head">
           <div class="card-id">
             <span class="model-dot ${k}"></span>
-            <span class="card-title">${isFinal ? "Infra-LLM v4" : "Base Qwen4-35B"}</span>
-            <span class="score-tag ${k}">${isFinal ? "91.4% 零RAG · 82/82" : "76.4%"}</span>
+            <span class="card-title">${isFinal ? "Infra-LLM v5 (122B)" : "Base Qwen3.5-122B"}</span>
+            <span class="score-tag ${k}">${isFinal ? "Stress-20 97.0% · 96/98" : "84.3%"}</span>
           </div>
           <span class="state-chip" id="state-${turn.id}-${k}"></span>
         </div>
@@ -1678,8 +1677,8 @@
     const fOk = f.verify && f.verify.checks.length > 0 ? (f.verify.all_passed ? "✓ 通过" : "✗ 失败") : "—";
     slot.innerHTML = `
       <div class="delta-bar">
-        <span>字数：Base <strong>${baseAns.length}</strong> vs v4 <strong>${finalAns.length}</strong> (${pctStr})</span>
-        <span>代码校验：Base <strong>${bOk}</strong> · v4 <strong style="color:var(--accent);">${fOk}</strong></span>
+        <span>字数：Base <strong>${baseAns.length}</strong> vs v5 <strong>${finalAns.length}</strong> (${pctStr})</span>
+        <span>代码校验：Base <strong>${bOk}</strong> · v5 <strong style="color:var(--accent);">${fOk}</strong></span>
       </div>
     `;
   }

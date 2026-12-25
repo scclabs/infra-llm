@@ -1,0 +1,39 @@
+{
+  "num_chunks": 13516,
+  "total_chars": 54102055,
+  "est_tokens": 19322162,
+  "size_mib": 57.01,
+  "leaks": 0,
+  "by_domain": {
+    "ai_infra": 2579,
+    "hpc": 2023,
+    "network": 1726,
+    "agent_infra": 1626,
+    "inference": 1261,
+    "linux_os": 1252,
+    "storage": 1049,
+    "training": 1007,
+    "k8s_core": 707,
+    "gpu_sre": 286
+  },
+  "by_source_group": {
+    "upstream": 7017,
+    "platform-go": 2902,
+    "k8s-in-action": 1479,
+    "cilium-docs": 827,
+    "bugfix": 300,
+    "spiderpool-docs": 243,
+    "storage-journey": 143,
+    "k8s-journey": 105,
+    "netpath": 94,
+    "kubepath": 82,
+    "storpath": 63,
+    "storforge": 63,
+    "rlforge": 62,
+    "llm-d-infra": 45,
+    "agentpath": 42,
+    "infra-skills": 34,
+    "wutz-dev": 10,
+    "agent-on-k8s": 5
+  }
+}

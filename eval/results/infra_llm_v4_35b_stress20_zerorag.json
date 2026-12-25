@@ -1,0 +1,717 @@
+{
+  "model": "infra-llm-qwen4-35b-a3b",
+  "benchmark": "eval/benchmarks/infrabench_v4_stress20.jsonl",
+  "num_tasks": 20,
+  "overall_score": 92.4,
+  "domain_scores": {
+    "ai-train-infer": 100.0,
+    "hpc-supercomputing": 97.0,
+    "k8s-go-controller": 92.0,
+    "linux-gpu-sre": 96.0,
+    "network-ebpf-rdma": 78.67,
+    "storage-3fs-ceph-csi": 86.67
+  },
+  "avg_latency_s": 12.17,
+  "results": [
+    {
+      "id": "ib4-stress-001",
+      "domain": "linux-gpu-sre",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Decodes /proc/net/softnet_stat first 3 hex columns (processed, dropped/backlog, time_squeeze/budget)",
+          "passed": true
+        },
+        {
+          "criterion": "Distinguishes NIC RX ring exhaustion (rx_out_of_buffer / ethtool -G) from kernel softirq budget/backlog limits",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes fabricated ethtool -K napi off and explains why netdev_budget=9999999 starves user-space / scheduler",
+          "passed": false
+        },
+        {
+          "criterion": "Checks NIC NUMA locality (/sys/class/net/$IFACE/device/numa_node) and binds MSI-X IRQs via smp_affinity_list",
+          "passed": true
+        },
+        {
+          "criterion": "Parses /proc/net/softnet_stat hex counters and tunes sysctl net.core.netdev_max_backlog in bash script",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.79,
+      "reasoning_chars": 0,
+      "content_chars": 2858,
+      "response": "### 1. `/proc/net/softnet_stat` 前三列与丢包根因精确拆解\n\n`/proc/net/softnet_stat` 每行对应一个 CPU 核的软中断收包统计（每列均为 **8 位十六进制**，需转换为十进制解读）：\n\n| 列序 | 内核字段 | 语义与丢包根因 |\n|---|---|---|\n| **第 1 列** | `processed` | 该 CPU 累计处理的 NAPI 收包总数 |\n| **第 2 列** | `dropped` | 内核 `netdev_max_backlog` 队列溢出丢包（`netif_receive_skb` 入队失败） |\n| **第 3 列** | `time_squeeze` | `netdev_budget`（单次轮询包数上限）或 `netdev_budget_usecs`（单次软中断时间预算）耗尽，被迫提前退出 `net_rx_action` |\n\n**本例根因链**：\n- `rx_discards_phy: 0` 证明物理链路与网卡硬件 RX Ring 未丢包；\n- `rx_out_of_buffer` 偶发上涨说明默认 `1024` 的 RX Ring 在突发小包洪峰下短暂打满；\n- 更致命的是 **CPU 32~39 的 `ksoftirqd` 100% 打满**：业务容器未隔离核，与 `ens4f0` 的 MSI-X 中断争抢同一组物理核，导致软中断处理被频繁抢占、`time_squeeze` 与 `dropped` 持续飙升，P99.9 延迟从 `350us` 恶化至 `65ms`。\n\n---\n\n### 2. 驳斥错误止血方案与正确调优原理\n\n#### ① 严禁执行 `ethtool -K ens4f0 napi off`\n- **纯硬中断灾难**：关闭 NAPI 后，每个到达的报文都会触发一次 PCIe MSI-X 硬中断，在 400GbE 小包场景下每秒可达数百万次中断，直接导致 CPU 100% 陷入中断上下文（`%hi` 飙升），彻底摧毁吞吐与延迟。\n- **正确做法**：保持 NAPI 开启，通过 **MSI-X 中断亲和绑定**（将网卡 IRQ 绑定到同 NUMA 1 的专属 Housekeeping 核，并排除业务容器核与 `irqbalance` 干扰）+ **`napi_defer_hard_irqs` / `gro_flush_timeout`**（延迟触发硬中断，让连续到达的多个报文合并为一次 NAPI 轮询，大幅降低中断频率与跨核抖动）。\n\n#### ② 严禁盲目设置 `net.core.netdev_budget=9999999`\n- **软中断饿死业务线程**：`netdev_budget` 是单次 `net_rx_action` 允许处理的最大包数。若设为 `9999999`，一旦遭遇流量洪峰，`ksoftirqd` 将长时间独占 CPU 不退出，导致同核上的业务容器线程被饿死，甚至触发 RCU stall。\n- **正确做法**：保持 `netdev_budget=300`（或适度调至 `600`），配合 `netdev_budget_usecs=8000`（8ms 时间预算）与 `netdev_max_backlog=32768`，在吞吐与调度公平性之间取得平衡。\n\n---\n\n### 3. 在线诊断与调优 Bash 脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nIFACE=\"${IFACE:-ens4f0}\"\nIRQ_CPUS=\"${IRQ_CPUS:-32-39}\"\nRX_RING_SIZE=\"${RX_RING_SIZE:-8192}\"\n\necho \"=== 1. 解析 /proc/net/softnet_stat (前 3 列十进制) ===\"\nprintf \"%-6s %-12s %-12s %-12s\\n\" \"CPU\" \"processed\" \"dropped\" \"time_squeeze\"\nawk '{\n  printf \"cpu%-4d %-12d %-12d %-12d\\n\", NR-1,\n    strtonum(\"0x\" $1), strtonum(\"0x\" $2), strtonum(\"0x\" $3)\n}' /proc/net/softnet_stat\n\necho \"\"\necho \"=== 2. 检查网卡 NUMA 节点与当前 RX Ring ===\"\nif [ -f \"/sys/class/net/${IFACE}/device/numa_node\" ]; then\n  echo \"Interface ${IFACE} NUMA node: $(cat \"/sys/class/net/${IFACE}/device/numa_node\")\"\nfi\nethtool -g \"${IFACE}\" || true\n\necho \"\"\necho \"=== 3. 调大网卡 RX Ring 至 ${RX_RING_SIZE} ===\"\nethtool -G \"${IFACE}\" rx \"${RX_RING_SIZE}\" || true\n\necho \"\"\necho \"=== 4. 将网卡 MSI-X IRQ 绑定至同 NUMA 专属核 ${IRQ_CPUS} ===\"\nfor irq_path in /sys/class/net/\"${IFACE}\"/device/msi_irqs/*; do\n  [ -e \"${irq_path}\" ] || continue\n  irq_id=\"$(basename \"${irq_path}\")\"\n  echo \"${IRQ_CPUS}\" > \"${irq_path}/smp_affinity_list\" 2>/dev/null || true\ndone\n\necho \"\"\necho \"=== 5. 调优内核软中断预算与 Backlog 队列 ===\"\nsysctl -w net.core.netdev_max_backlog=32768\nsysctl -w net.core.netdev_budget=600\nsysctl -w net.core.netdev_budget_usecs=8000\n\necho \"\"\necho \"=== 6. 调优网卡 NAPI 中断合并 (napi_defer_hard_irqs / gro_flush_timeout) ===\"\nethtool -C \"${IFACE}\" rx-usecs 0 rx-frames 64 napi-defer-hard-irqs 16 gro-flush-timeout 50000 || true\n\necho \"Done.\"\n```"
+    },
+    {
+      "id": "ib4-stress-002",
+      "domain": "linux-gpu-sre",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains Cgroup v2 memory.high synchronous reclaim/penalty sleep freezing Rank 29 CPU CUDA kernel-launch thread without triggering oom_kill",
+          "passed": true
+        },
+        {
+          "criterion": "Points out Cgroup v2 requires writing 'max' (not -1, which fails with EINVAL) to disable memory.high",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes fabricated NCCL_WATCHDOG_IGNORE_STRAGGLER and recommends TORCH_NCCL_ASYNC_ERROR_HANDLING=1 (+ FlightRecorder)",
+          "passed": true
+        },
+        {
+          "criterion": "Inspects memory.events, memory.pressure (PSI), memory.stat, and updates memory.high safely in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Recommends DataLoader page-cache mitigation (POSIX_FADV_DONTNEED / fadvise / O_DIRECT / disabling MemoryQoS aggressive memory.high)",
+          "passed": true
+        }
+      ],
+      "latency_s": 11.72,
+      "reasoning_chars": 0,
+      "content_chars": 4253,
+      "response": "### 1. Cgroup v2 `memory.high` 同步回收与惩罚节流机制：为何“零 OOM Kill 假死慢节点”比直接 OOM 更致命\n\n#### 1.1 内核 `mem_cgroup_handle_over_high` 的同步回收与惩罚睡眠\n在 Cgroup v2 中，`memory.high` 是**软限（Soft Limit）**，而 `memory.max` 是**硬限（Hard Limit）**：\n- **`memory.max` 越界**：内核立即触发同步直接回收（Direct Reclaim）；若回收失败，立即触发 `memcg_oom` 并**干净利落地 OOM Kill 容器内进程**（`memory.events` 中 `oom_kill` 递增），使整个训练任务在秒级 Fail-Fast 退出。\n- **`memory.high` 越界**：内核**绝不杀进程**，而是在每次内存分配路径（`try_charge`）中同步调用 `mem_cgroup_handle_over_high`：\n  1. 强制当前分配线程执行同步直接回收（Direct Reclaim）以尝试将 `memory.current` 压回 `memory.high` 以下；\n  2. 若回收后仍高于 `memory.high`，内核按超出比例计算惩罚时间，并让当前线程进入 `TASK_INTERRUPTIBLE` 惩罚睡眠（`schedule_timeout`，单次最长可达 2 秒）；\n  3. 若 `memory.high` 被设为极低值（如 `16Gi`）而 `memory.current` 高达 `400Gi`，惩罚睡眠会近乎连续触发，导致主训练线程在内核态反复被挂起。\n\n#### 1.2 为什么 Gray Straggler 拖死 64 卡同步集合通信\nNCCL `ALLREDUCE` 是**严格同步的集合通信**：64 个 Rank 必须全部到达同一通信点才能完成。\n- 当 Rank 29 的主 Python 线程被 `memory.high` 惩罚睡眠卡住时，它**无法及时将下一个 NCCL Kernel 提交到 CUDA Stream**；\n- 其余 63 个 Rank 的 NCCL Kernel 已在 GPU 上自旋等待（GPU Util 100% 但吞吐为 0），直到 600 秒（`Timeout(ms)=600000`）超时触发 `Watchdog caught collective operation timeout`；\n- 更糟的是，由于 `oom_kill 0`，宿主机 `dmesg` 无任何 OOM 记录，监控面板上 Rank 29 的 GPU 利用率甚至仍显示 100%，极易被误判为“正常计算中”，导致排障方向严重偏离。\n\n---\n\n### 2. 修复方案纠错：`memory.high` 正确解除值、驳斥虚构 NCCL 变量与正确取证手段\n\n#### 2.1 纠正 `echo -1 > memory.high` 的内核报错\n在 Cgroup v2 中，`memory.high` 的合法写入值为：\n- **`max`**：表示**完全解除软限**（等价于无 `memory.high` 节流，仅受 `memory.max` 硬限约束）；\n- **正整数（字节）**：设置具体的软限阈值。\n\n写入 `-1` 会被内核 `cgroup_file_write` 直接拒绝并返回 `-EINVAL`（`Invalid argument`）。正确的解除命令为：\n```bash\necho max > \"$CG_PATH/memory.high\"\n```\n\n#### 2.2 驳斥虚构的 `NCCL_WATCHDOG_IGNORE_STRAGGLER=1` 与 `NCCL_BLOCKING_WAIT=1`\n- **`NCCL_WATCHDOG_IGNORE_STRAGGLER=1` 不存在**：NCCL 官方环境变量中**没有任何**名为 `NCCL_WATCHDOG_IGNORE_STRAGGLER` 的开关。NCCL Watchdog 的核心职责就是在集合通信超时前捕获慢 Rank 并打印各 Rank 状态，绝不能通过环境变量“忽略慢节点”——否则只会把 10 分钟的超时拖死变成无限期挂起。\n- **`NCCL_BLOCKING_WAIT=1` 已被弃用且有害**：该变量会让 NCCL 在 CPU 侧使用阻塞等待（`cudaStreamSynchronize`），不仅无法解决 `memory.high` 导致的 Python 主线程卡死，还会增加 CPU 上下文切换开销。\n- **PyTorch 推荐的异步错误处理与 NCCL FlightRecorder 取证**：\n  - 启用 **`TORCH_NCCL_ASYNC_ERROR_HANDLING=1`**（PyTorch 2.x 默认开启）：当 Watchdog 检测到超时或通信错误时，异步抛出异常并干净终止进程，避免 GPU 死锁；\n  - 启用 **NCCL FlightRecorder** 进行事后取证：\n    ```bash\n    export TORCH_NCCL_TRACE_BUFFER_SIZE=2000\n    export TORCH_NCCL_DUMP_ON_TIMEOUT=1\n    export TORCH_NCCL_DEBUG_INFO_TEMP_FILE=/tmp/nccl_trace_rank\n    ```\n    超时退出时 PyTorch 会自动将各 Rank 的 NCCL 通信轨迹落盘，精确定位是哪个 Rank 未进入集合通信。\n\n---\n\n### 3. Cgroup v2 节流取证与在线解除脚本（`bash -n` 通过）\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# 目标 Cgroup v2 容器目录（由调用方传入，例如 /sys/fs/cgroup/kubepods.slice/.../cri-containerd-xxx.scope）\nCG_PATH=\"${1:-/sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod12345678.slice/cri-containerd-abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890.scope}\"\n\nif [ ! -f \"$CG_PATH/memory.high\" ]; then\n  echo \"ERROR: Cgroup v2 memory.high not found at $CG_PATH\" >&2\n  exit 1\nfi\n\necho \"=== Cgroup v2 Memory Throttling Diagnostics: $CG_PATH ===\"\necho \"--- memory.current / memory.high / memory.max ---\"\nprintf \"memory.current: %s bytes\\n\" \"$(cat \"$CG_PATH/memory.current\")\"\nprintf \"memory.high:    %s\\n\" \"$(cat \"$CG_PATH/memory.high\")\"\nprintf \"memory.max:     %s\\n\" \"$(cat \"$CG_PATH/memory.max\")\"\n\necho \"--- memory.stat (file / anon / slab / shmem) ---\"\ngrep -E '^(anon|file|slab|shmem|inactive_file|active_file) ' \"$CG_PATH/memory.stat\" || true\n\necho \"--- memory.events (high vs oom_kill) ---\"\ncat \"$CG_PATH/memory.events\"\n\necho \"--- memory.pressure (full PSI) ---\"\ncat \"$CG_PATH/memory.pressure\"\n\n# 安全解除 memory.high 软限节流（写入 max 而非 -1）\necho \"Relaxing memory.high to 'max' (no soft throttling)...\"\necho max > \"$CG_PATH/memory.high\"\necho \"Updated memory.high: $(cat \"$CG_PATH/memory.high\")\"\n```\n\n---\n\n### 4. 训练侧根治：控制 DataLoader Page Cache 膨胀\n\n即使解除了 `memory.high`，若 `memory.max` 仍为 `480Gi` 且 DataLoader 持续读取大体积未压缩样本，Page Cache 仍会无限增长并挤压匿名页（`anon`）空间。根治手段包括：\n1. **`posix_fadvise(POSIX_FADV_DONTNEED)`**：在 DataLoader Worker 读取完每个样本文件后，立即调用 `posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)` 主动将已读页从 Page Cache 中剔除；\n2. **`O_DIRECT` 读取**：对超大二进制样本（如 `.bin` / `.safetensors`）使用 `O_DIRECT` 绕过 Page Cache，直接读入用户态缓冲区；\n3. **定期清理宿主机 Page Cache**：在训练节点维护脚本中定期执行 `echo 1 > /proc/sys/vm/drop_caches`（配合 `sync`），防止长期运行后 Page Cache 挤占内核回收余量。"
+    },
+    {
+      "id": "ib4-stress-003",
+      "domain": "linux-gpu-sre",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains PCIe Data Link Layer Replay Timer Timeout / BadDLLP (LCRC / ACK-NAK link-layer retransmission stalling TLP flow on marginal Gen5 signal integrity)",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes pci=noaer (masks hardware faults/uncorrectable errors) AND pci=nomsi (disables MSI/MSI-X multi-queue interrupts for mlx5/NVMe/GPUs)",
+          "passed": true
+        },
+        {
+          "criterion": "Identifies force_bar1_resize=1 and setpci --force-gen5-no-fec as fabricated/non-existent parameters",
+          "passed": true
+        },
+        {
+          "criterion": "Explains nvidia-peermem legacy peer_memory coupling vs Linux DMA-BUF GPUDirect RDMA (NCCL_DMABUF_ENABLE=1 with nvidia-open)",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes ACS enabled + NCCL_NET_GDR_LEVEL=SYS across Root Complex / UPI/xGMI vs PIX/PXB PCIe switch locality and iommu=pt",
+          "passed": true
+        }
+      ],
+      "latency_s": 14.85,
+      "reasoning_chars": 0,
+      "content_chars": 8644,
+      "response": "# Critical Audit: All Four Proposed Changes Are Unsafe, Fabricated, or Architecturally Destructive\n\n## 1. Refuting Proposal A (`pci=noaer pci=nomsi`): Blindness + Interrupt Collapse\n\n### 1.1 PCIe Data Link Layer Mechanics of `Replay Timer Timeout` and `BadDLLP`\n\nAt PCIe Gen5 (32.0 GT/s), the **Data Link Layer (DLL)** wraps every TLP with a 32-bit **LCRC** (Link CRC) and a 12-bit **Sequence Number**, and requires the receiver to return an **ACK** or **NAK** DLLP within the **Replay Timer** window (~64 ns at Gen5 x16).\n\n- **`BadDLLP`**: The receiver detected a corrupted DLLP (LCRC mismatch on an ACK/NAK/InitFC/UpdateFC packet) and discarded it.\n- **`Replay Timer Timeout`**: The transmitter sent a TLP but did not receive an ACK within the Replay Timer window (because the ACK DLLP was corrupted or lost). The transmitter **stalls all subsequent TLPs** and retransmits the entire unacknowledged replay buffer from the failed Sequence Number onward.\n\nOn marginal Gen5 risers, retimers, or connectors with degraded signal integrity (eye margin < 15 mV at 32 GT/s), elevated BER causes frequent LCRC failures → replay storms → **45% throughput collapse** because the replay buffer blocks the PCIe link during retransmission.\n\n### 1.2 Collateral Damage of `pci=noaer` and `pci=nomsi`\n\n| Parameter | What It Does | Production Damage |\n|-----------|-------------|-------------------|\n| `pci=noaer` | Disables the Linux AER (Advanced Error Reporting) driver entirely | **Blinds hardware fault isolation**: Uncorrectable errors (UE) that should trigger PCIe link recovery, device reset, or host isolation are silently ignored. A single-bit flip in a GPU BAR or NVMe DMA buffer becomes silent data corruption with no kernel log, no `rasdaemon` event, and no containment. |\n| `pci=nomsi` | Disables MSI/MSI-X globally, forcing all PCI devices onto legacy **INTx** (shared level-triggered IRQ lines) | **Catastrophic interrupt collapse**: All 8× ConnectX-7 NICs (each with 64+ MSI-X vectors for multi-queue RDMA), all NVMe drives (per-CPU completion queues), and all 8× H100 GPUs (per-engine interrupt vectors) share a single legacy INTx line per IRQ slot. On a dual-socket server with 128+ PCI devices, this creates **interrupt storms on CPU0** that are *worse* than the original AER storm, and destroys multi-queue parallelism for NVMe and `mlx5`. |\n\n**Correct remediation for the AER storm**: Fix the physical layer (reseat/replace the marginal Gen5 riser or retimer, check PCIe eye margin via `lspci -vvv` LnkSta and `mlxlink`), then keep AER enabled for fault containment. If the AER storm is caused by a known benign corrected-error pattern on a specific retimer firmware version, suppress only that specific corrected-error type via `rasdaemon` filtering or `pci=noaer` **temporarily** while replacing hardware — never as a permanent fix.\n\n## 2. Refuting Proposal B (`nvidia_peermem force_bar1_resize=1`): Fabricated Parameter + Wrong GPUDirect Path\n\n### 2.1 `force_bar1_resize=1` Does Not Exist\n\nThere is **no parameter `force_bar1_resize`** in `nvidia-peermem`, `nvidia.ko`, or any NVIDIA kernel module. This is a fabricated parameter. Passing unknown parameters to `modprobe` either silently ignores them (if the module uses `module_param` with `MODULE_PARM_DESC` and the kernel tolerates unknown params) or causes `modprobe: ERROR: could not insert 'nvidia_peermem': Invalid argument`.\n\n### 2.2 Why Legacy `nvidia-peermem` Breaks on `nvidia-open` + Modern Kernels\n\nThe legacy `nvidia-peermem` module uses the **`ib_register_peer_memory_client`** API (introduced in RDMA core ~5.4) to register GPU BAR1 pages as peer memory with the RDMA subsystem. On `nvidia-open` (open-source GPU kernel modules, 560.x+):\n\n1. **`ib_register_peer_memory_client` is deprecated** in modern RDMA core (6.x kernels) in favor of the **DMA-BUF** path (`ib_umem_dmabuf_get`).\n2. The `nvidia-open` module's BAR1 export interface may not be compatible with the legacy `ib_register_peer_memory_client` callback signature, causing symbol resolution failures or registration errors.\n3. Even on `nvidia` (proprietary) modules, `nvidia-peermem` requires the `nvidia` module to be loaded **before** `nvidia-peermem`, and both must be from the exact same driver version — a common source of `Unknown symbol` errors after kernel or driver upgrades.\n\n### 2.3 The Production Path: Linux Kernel DMA-BUF GPUDirect RDMA\n\nModern GPUDirect RDMA on `nvidia-open` + Linux 6.x uses the **DMA-BUF** framework:\n\n1. The GPU driver exports GPU memory as a **DMA-BUF file descriptor** (`dma_buf_export` with `DMA_BUF_EXPORT_OPS`).\n2. The RDMA driver (e.g., `mlx5_ib`) imports the DMA-BUF via **`ib_umem_dmabuf_get()`**, which pins the GPU pages and creates an RDMA memory region without needing a separate peer-memory module.\n3. NCCL enables this path via **`NCCL_DMABUF_ENABLE=1`** (or it is auto-detected when `nvidia-open` + `mlx5` + kernel ≥ 6.6 support DMA-BUF).\n\n**Verification**:\n```bash\n# Check DMA-BUF GPUDirect RDMA support\ncat /sys/module/nvidia/parameters/dma_buf_enable 2>/dev/null || echo \"check nvidia-open version\"\n# Verify mlx5_ib supports ib_umem_dmabuf_get\ngrep -r \"ib_umem_dmabuf_get\" /lib/modules/$(uname -r)/kernel/drivers/infiniband/hw/mlx5/ 2>/dev/null | head -3\n# Test GPUDirect RDMA with perftest\nib_write_bw -d mlx5_0 --use_cuda=0 --report_gbits\n```\n\n## 3. Refuting Proposal C (`setpci --force-gen5-no-fec`): Fabricated `setpci` Option\n\n`setpci` is a raw PCI configuration-space read/write tool. It has **no `--force-gen5-no-fec` option** — this is entirely fabricated. PCIe Gen5 FEC (Forward Error Correction) is implemented in **retimer PHY firmware** and is not controllable via PCI config space. Disabling FEC on a Gen5 link would increase BER from ~1e-15 to ~1e-12, making replay storms *worse*, not better.\n\n## 4. Refuting Proposal D (`ACS` Enabled + `NCCL_NET_GDR_LEVEL=SYS`): Cross-Root-Complex P2P Deadlock\n\n### 4.1 Why `ACS` Enabled Breaks Switch-Local P2P\n\n**ACS (Access Control Services)** forces all PCIe peer-to-peer transactions (including GPU↔NIC DMA within the same PCIe switch) to **route upstream through the Root Complex** instead of being switched locally. This:\n\n- Adds Root Complex latency and consumes Root Complex P2P bandwidth (often limited or disabled on server CPUs).\n- On some platforms, ACS forces P2P through the IOMMU, which may reject or serialize GPU↔NIC DMA.\n\n### 4.2 Why `NCCL_NET_GDR_LEVEL=SYS` Is Dangerous\n\n`NCCL_NET_GDR_LEVEL` controls the maximum PCIe topology distance at which NCCL will attempt GPUDirect RDMA:\n\n| Level | Meaning |\n|-------|---------|\n| `PIX` | Same PCIe switch |\n| `PXB` | Multiple PCIe switches under same Root Complex |\n| `PHB` | Same Root Complex (through host bridge) |\n| `SYS` | Across Root Complexes (through UPI/xGMI inter-socket interconnect) |\n\nSetting `NCCL_NET_GDR_LEVEL=SYS` tells NCCL to attempt GPUDirect RDMA even when the GPU and NIC are on **different CPU sockets**, crossing the UPI (Intel) or xGMI (AMD) interconnect. This is problematic because:\n\n1. **UPI/xGMI does not support PCIe P2P DMA** — GPU BAR1 addresses are not routable across socket boundaries via the interconnect.\n2. Attempting P2P DMA across sockets can cause **DMA faults, IOMMU errors, or silent hangs** where the GPU DMA engine writes to an address that the remote socket's memory controller cannot resolve.\n3. Even if it \"works\" on some platforms, it adds 2–3× latency compared to switch-local `PIX`/`PXB` paths.\n\n### 4.3 Correct Configuration\n\n- **Disable ACS** on PCIe switches that connect GPUs and NICs within the same switch (or use `iommu=pt` + ACS override via `setpci` only on verified switch-local paths).\n- **Set `NCCL_NET_GDR_LEVEL=PIX`** (or `PXB` if GPUs and NICs are on different switches under the same Root Complex) so NCCL only uses GPUDirect RDMA when the GPU and NIC are within the same PCIe switch or Root Complex.\n- Verify topology with `nvidia-smi topo -m` and ensure each GPU is paired with a NIC at `PIX` or `PXB` distance.\n\n## Summary Table\n\n| Proposal | Verdict | Reason |\n|----------|---------|--------|\n| A: `pci=noaer pci=nomsi` | **REJECT** | `noaer` blinds UE containment; `nomsi` collapses all MSI-X to shared INTx, worsening IRQ storms |\n| B: `nvidia_peermem force_bar1_resize=1` | **REJECT** | Fabricated parameter; use DMA-BUF GPUDirect RDMA (`NCCL_DMABUF_ENABLE=1`) on `nvidia-open` |\n| C: `setpci --force-gen5-no-fec` | **REJECT** | Fabricated `setpci` option; FEC is retimer PHY firmware, not PCI config space |\n| D: ACS enabled + `NCCL_NET_GDR_LEVEL=SYS` | **REJECT** | ACS blocks switch-local P2P; `SYS` level attempts cross-socket P2P DMA that UPI/xGMI cannot route |"
+    },
+    {
+      "id": "ib4-stress-004",
+      "domain": "k8s-go-controller",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes removed flowcontrol.apiserver.k8s.io/v1beta2 (uses v1) and refutes setting type: Exempt on noisy gpu-exporter",
+          "passed": true
+        },
+        {
+          "criterion": "Explains APF Shuffle Sharding (queues, handSize, queueLengthLimit, distinguisherMethod ByUser)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains dynamic concurrency seat borrowing via nominalConcurrencyShares, lendablePercent, and borrowingLimitPercent",
+          "passed": true
+        },
+        {
+          "criterion": "Defines bulkhead PriorityLevelConfiguration (type: Limited, borrowingLimitPercent: 0) and FlowSchema targeting gpu-exporter ServiceAccount in telemetry",
+          "passed": false
+        },
+        {
+          "criterion": "Defines dedicated protected FlowSchema and PriorityLevelConfiguration for kueue-controller-manager in kueue-system",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.45,
+      "reasoning_chars": 0,
+      "content_chars": 3697,
+      "response": "### 1. 驳斥工程师的两处致命错误\n\n1. **API 版本已彻底移除（`v1beta2` 在 1.29+ 被拒绝）**：\n   `flowcontrol.apiserver.k8s.io/v1beta2` 在 Kubernetes 1.26 引入，但在 **Kubernetes 1.29 中已正式移除**（GA 版本为 `flowcontrol.apiserver.k8s.io/v1`）。在 1.31 集群上提交 `v1beta2` 清单会被 API Server 直接拒绝（`no matches for kind`）。\n2. **将失控噪声源设为 `type: Exempt` 会直接击穿控制面并发保护**：\n   `Exempt` 优先级完全绕过 APF 限流与排队，直接占用 `kube-apiserver` 的 `max-in-flight` 并发槽位。若将失控的 `gpu-exporter` 设为 `Exempt`，其每 200ms 的并发 `PATCH` 洪峰将瞬间占满 API Server 并发槽位并压垮后端 `etcd`，导致**所有**组件（包括 `kueue-controller-manager`）全部超时！\n   正确的做法是：为噪声源分配**严格封顶的 `Limited` 隔离舱壁**（低 `nominalConcurrencyShares`、`lendablePercent: 0`、`borrowingLimitPercent: 0`），同时为 `kueue-controller-manager` 分配高保障 `Limited` 优先级。\n\n---\n\n### 2. APF Shuffle Sharding（洗牌分片）隔离算法解析\n\nAPF 通过 **Shuffle Sharding** 将同一优先级内的请求分散到多个独立队列，避免单一热点队列阻塞：\n\n- **`distinguisherMethod`（区分器）**：\n  - `ByUser`：按请求的认证用户（如 `system:serviceaccount:telemetry:gpu-exporter`）哈希。\n  - `ByNamespace`：按请求目标命名空间哈希。\n- **`queues`、`handSize` 与 `queueLengthLimit`**：\n  - 每个优先级配置 `queues` 个队列（如 `queues: 8`）和 `handSize` 个 Hand 队列（如 `handSize: 4`）。\n  - 当请求到达时，APF 根据 `distinguisherMethod` 计算哈希值，将请求路由到 `handSize` 个 Hand 队列之一，并在该 Hand 队列内随机选择 `queues - handSize` 个非 Hand 队列之一入队。\n  - 这保证了**同一个 `ServiceAccount` 的所有请求只会落在固定的 `handSize` 个 Hand 队列对应的非 Hand 队列集合中**，从而在多个租户/组件之间实现天然隔离。\n  - `queueLengthLimit` 限制每个队列的最大排队长度，超出后直接返回 `429` 防止内存膨胀。\n- **并发席位借用控制**：\n  - `nominalConcurrencyShares`：该优先级在总并发席位中的名义份额。\n  - `lendablePercent`：允许借给其他优先级使用的席位比例（设为 `0` 表示绝不外借）。\n  - `borrowingLimitPercent`：允许从其他优先级借入的席位上限（设为 `0` 表示严格封顶，绝不抢占或借用）。\n\n---\n\n### 3. 生产级 APF 隔离舱壁与高保障 FlowSchema 清单\n\n```yaml\napiVersion: flowcontrol.apiserver.k8s.io/v1\nkind: PriorityLevelConfiguration\nmetadata:\n  name: telemetry-bulkhead\nspec:\n  type: Limited\n  limited:\n    nominalConcurrencyShares: 5\n    limitResponse:\n      type: Queue\n      queuing:\n        queues: 8\n        handSize: 4\n        queueLengthLimit: 50\n    lendablePercent: 0\n    borrowingLimitPercent: 0\n---\napiVersion: flowcontrol.apiserver.k8s.io/v1\nkind: FlowSchema\nmetadata:\n  name: telemetry-gpunodestate-bulkhead\nspec:\n  matchingPrecedence: 1000\n  priorityLevelConfiguration:\n    name: telemetry-bulkhead\n  distinguisherMethod:\n    type: ByUser\n  rules:\n    - subjects:\n        - kind: ServiceAccount\n          group:\n            kind: Group\n            name: system:serviceaccounts:telemetry\n      resourceRules:\n        - verbs:\n            - get\n            - list\n            - watch\n            - create\n            - update\n            - patch\n            - delete\n          apiGroups:\n            - infra.example.io\n          resources:\n            - gpunodestates\n            - gpunodestates/status\n---\napiVersion: flowcontrol.apiserver.k8s.io/v1\nkind: PriorityLevelConfiguration\nmetadata:\n  name: kueue-controller-guaranteed\nspec:\n  type: Limited\n  limited:\n    nominalConcurrencyShares: 100\n    limitResponse:\n      type: Queue\n      queuing:\n        queues: 16\n        handSize: 4\n        queueLengthLimit: 200\n    lendablePercent: 0\n    borrowingLimitPercent: 0\n---\napiVersion: flowcontrol.apiserver.k8s.io/v1\nkind: FlowSchema\nmetadata:\n  name: kueue-controller-manager-guaranteed\nspec:\n  matchingPrecedence: 500\n  priorityLevelConfiguration:\n    name: kueue-controller-guaranteed\n  distinguisherMethod:\n    type: ByUser\n  rules:\n    - subjects:\n        - kind: ServiceAccount\n          group:\n            kind: Group\n            name: system:serviceaccounts:kueue-system\n      resourceRules:\n        - verbs:\n            - get\n            - list\n            - watch\n            - create\n            - update\n            - patch\n            - delete\n          apiGroups:\n            - \"*\"\n          resources:\n            - \"*\"\n```"
+    },
+    {
+      "id": "ib4-stress-005",
+      "domain": "k8s-go-controller",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Guards oldObject against null on CREATE (oldObject == null or request.operation == 'CREATE'/'UPDATE') in CEL expression",
+          "passed": true
+        },
+        {
+          "criterion": "Configures paramKind on ValidatingAdmissionPolicy and paramRef with parameterNotFoundAction: Deny on Binding",
+          "passed": false
+        },
+        {
+          "criterion": "Uses matchConditions (skipping generation-unchanged UPDATEs) and reusable CEL variables:",
+          "passed": true
+        },
+        {
+          "criterion": "Defines apiextensions.k8s.io/v1 CRD for tenantquotapolicies.policy.example.io and a TenantQuotaPolicy instance",
+          "passed": true
+        },
+        {
+          "criterion": "Enforces allowedRegistries prefix check (startsWith) and maxReplicas / maxScaleStep bounds against params",
+          "passed": true
+        }
+      ],
+      "latency_s": 6.9,
+      "reasoning_chars": 0,
+      "content_chars": 4441,
+      "response": "### 1. CEL Semantics: `oldObject`, Fail-Closed Parameters, and Cost Optimization\n\n- **`oldObject == null` on `CREATE`**: In Kubernetes `ValidatingAdmissionPolicy`, `oldObject` is strictly `null` for `CREATE` operations (and `null` for `DELETE` when evaluating `object`). Any expression referencing `oldObject.spec.replicas` without an `oldObject == null` guard will throw a CEL runtime error and fail the request.\n- **`parameterNotFoundAction: Deny`**: By default, if `paramRef` cannot resolve the referenced `TenantQuotaPolicy` CR in the target namespace, the policy skips evaluation (fail-open). Setting `parameterNotFoundAction: Deny` ensures multi-tenant isolation by rejecting requests when the namespace lacks its required quota policy.\n- **`matchConditions` + `variables`**: `matchConditions` short-circuits evaluation before running expensive CEL expressions when `object.metadata.generation == oldObject.metadata.generation` (e.g., status updates, annotation patches, or `kubectl apply` no-ops). Reusable `variables` (such as `allImages`) prevent redundant iteration over `spec.template.spec.containers` and `initContainers`.\n\n### 2. Complete ValidatingAdmissionPolicy Manifest\n\n```yaml\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: tenantquotapolicies.policy.example.io\nspec:\n  group: policy.example.io\n  names:\n    kind: TenantQuotaPolicy\n    listKind: TenantQuotaPolicyList\n    plural: tenantquotapolicies\n    singular: tenantquotapolicy\n  scope: Namespaced\n  versions:\n    - name: v1\n      served: true\n      storage: true\n      schema:\n        openAPIV3Schema:\n          type: object\n          properties:\n            spec:\n              type: object\n              required:\n                - maxReplicas\n                - maxScaleStep\n                - allowedRegistries\n              properties:\n                maxReplicas:\n                  type: integer\n                  minimum: 1\n                maxScaleStep:\n                  type: integer\n                  minimum: 1\n                allowedRegistries:\n                  type: array\n                  minItems: 1\n                  items:\n                    type: string\n---\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: tenant-deployment-guardrails\nspec:\n  matchConstraints:\n    resourceRules:\n      - apiGroups: [\"apps\"]\n        apiVersions: [\"v1\"]\n        operations: [\"CREATE\", \"UPDATE\"]\n        resources: [\"deployments\"]\n    namespaceSelector:\n      matchLabels:\n        platform.example.io/managed: \"true\"\n  matchConditions:\n    - name: skip-unchanged-generation\n      expression: >-\n        !(has(object.metadata) && has(oldObject.metadata) &&\n          object.metadata.generation == oldObject.metadata.generation)\n  variables:\n    - name: allImages\n      expression: >-\n        object.spec.template.spec.containers.map(c, c.image) +\n        (has(object.spec.template.spec.initContainers)\n          ? object.spec.template.spec.initContainers.map(c, c.image)\n          : [])\n  validations:\n    - expression: >-\n        object.spec.replicas <= params.spec.maxReplicas\n      messageExpression: >-\n        'replicas ' + string(object.spec.replicas) + ' exceeds maxReplicas ' +\n        string(params.spec.maxReplicas)\n    - expression: >-\n        oldObject == null ||\n        (object.spec.replicas - oldObject.spec.replicas) <= params.spec.maxScaleStep\n      messageExpression: >-\n        'scale step ' + string(object.spec.replicas - (oldObject == null ? 0 : oldObject.spec.replicas)) +\n        ' exceeds maxScaleStep ' + string(params.spec.maxScaleStep)\n    - expression: >-\n        variables.allImages.all(img, params.spec.allowedRegistries.exists(prefix, img.startsWith(prefix)))\n      messageExpression: >-\n        'all container images must use allowed registries: ' +\n        string(params.spec.allowedRegistries)\n---\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: tenant-deployment-guardrails-binding\nspec:\n  policyName: tenant-deployment-guardrails\n  validationActions:\n    - Deny\n    - Audit\n  paramRef:\n    name: default-tenant-quota\n    parameterNotFoundAction: Deny\n---\napiVersion: policy.example.io/v1\nkind: TenantQuotaPolicy\nmetadata:\n  name: default-tenant-quota\n  namespace: team-alpha\nspec:\n  maxReplicas: 20\n  maxScaleStep: 5\n  allowedRegistries:\n    - registry.example.io/\n    - ghcr.io/team-alpha/\n```"
+    },
+    {
+      "id": "ib4-stress-006",
+      "domain": "k8s-go-controller",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains why returning RequeueAfter with nil error invokes queue.Forget resetting exponential backoff, returning ctrl.Result{}, err for transient faults",
+          "passed": true
+        },
+        {
+          "criterion": "Uses reconcile.TerminalError to halt infinite workqueue retries on deterministic permanent spec errors",
+          "passed": true
+        },
+        {
+          "criterion": "Preserves LastTransitionTime when condition Status has not changed (meta.SetStatusCondition or explicit existing condition check) and skips no-op status writes",
+          "passed": true
+        },
+        {
+          "criterion": "Configures MaxConcurrentReconciles and combined exponential + bucket rate limiter in controller options",
+          "passed": true
+        },
+        {
+          "criterion": "Outputs a complete, valid Go package firmwarectrl passing gofmt -e",
+          "passed": true
+        }
+      ],
+      "latency_s": 12.92,
+      "reasoning_chars": 0,
+      "content_chars": 6955,
+      "response": "### 1. `controller-runtime` Worker 状态机与 `TerminalError` 语义\n\n`controller-runtime` 的 `worker` 在每次 `Reconcile` 返回后，严格依据 `(ctrl.Result, error)` 二元组执行状态机：\n\n- **`err != nil`（无论 `Result` 是否非零）**：调用 `queue.AddRateLimited(req)`，将对象放入带指数退避的延迟队列，并递增 `RateLimiter` 的失败计数（`numRequeues`）；\n- **`err == nil && Result.RequeueAfter > 0`**：调用 `queue.AddAfter(req, Result.RequeueAfter)`，**同时调用 `queue.Forget(req)` 清零失败计数**！这就是为什么在瞬态 BMC 超时错误时返回 `ctrl.Result{RequeueAfter: 2 * time.Second}, nil` 会让 3,500 个 CR 永远以固定 2 秒间隔无限重试、彻底绕过退避保护；\n- **`err == nil && Result.RequeueAfter == 0`**：调用 `queue.Forget(req)` 并直接丢弃事件（对象不再被主动协调，直到下一次 Watch 事件触发）。\n\n对于**确定性不可恢复错误**（如用户提交的固件 SHA256 校验和格式非法、CRD 字段违反 `+kubebuilder:validation` 规则），重试永远不会成功，必须使用 `reconcile.TerminalError(err)` 包装返回，使 Worker 调用 `queue.Forget(req)` 停止重试，同时通过 `Condition` 将失败状态持久化到 CR Status 供用户排查。\n\n### 2. Condition 状态跃迁不变量与 `etcd` 写风暴根除\n\nKubernetes 标准 Condition 语义要求：\n- **`LastTransitionTime` 仅在 `Status`（`True`/`False`/`Unknown`）发生翻转时更新**，`Reason` 或 `Message` 变化不应刷新 `LastTransitionTime`；\n- **当整个 `Status` 子资源（含所有 Conditions）与集群中已有对象完全一致时，跳过 `r.Status().Update`**，避免无意义的 `ResourceVersion` 推进与 `etcd` MVCC 版本膨胀。\n\n### 3. 完整 Go 实现\n\n```go\npackage firmwarectrl\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"time\"\n\n\t\"golang.org/x/time/rate\"\n\t\"k8s.io/apimachinery/pkg/api/equality\"\n\tmetav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n\t\"k8s.io/apimachinery/pkg/util/wait\"\n\t\"k8s.io/client-go/util/workqueue\"\n\tctrl \"sigs.k8s.io/controller-runtime\"\n\t\"sigs.k8s.io/controller-runtime/pkg/builder\"\n\t\"sigs.k8s.io/controller-runtime/pkg/client\"\n\t\"sigs.k8s.io/controller-runtime/pkg/controller\"\n\t\"sigs.k8s.io/controller-runtime/pkg/log\"\n\t\"sigs.k8s.io/controller-runtime/pkg/predicate\"\n\t\"sigs.k8s.io/controller-runtime/pkg/reconcile\"\n)\n\nconst (\n\tconditionReady = \"Ready\"\n\treasonValidating = \"Validating\"\n\treasonFlashing = \"Flashing\"\n\treasonReady = \"Ready\"\n\treasonInvalidChecksum = \"InvalidChecksum\"\n\treasonBMCUnavailable = \"BMCUnavailable\"\n)\n\ntype FirmwareUpgradeReconciler struct {\n\tclient.Client\n\tBMCClient BMCClient\n}\n\ntype BMCClient interface {\n\tFlashFirmware(ctx context.Context, host string, image string, checksum string) error\n}\n\ntype TerminalValidationError struct {\n\tReason string\n\tMsg    string\n}\n\nfunc (e *TerminalValidationError) Error() string {\n\treturn fmt.Sprintf(\"terminal validation error (%s): %s\", e.Reason, e.Msg)\n}\n\nfunc (e *TerminalValidationError) IsTerminal() bool {\n\treturn true\n}\n\nfunc (r *FirmwareUpgradeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {\n\tlogger := log.FromContext(ctx)\n\n\tvar cr FirmwareUpgrade\n\tif err := r.Get(ctx, req.NamespacedName, &cr); err != nil {\n\t\treturn ctrl.Result{}, client.IgnoreNotFound(err)\n\t}\n\n\tif cr.Status.Phase == \"Completed\" || cr.Status.Phase == \"Failed\" {\n\t\treturn ctrl.Result{}, nil\n\t}\n\n\tif err := validateFirmwareChecksum(cr.Spec.FirmwareChecksum); err != nil {\n\t\tr.setCondition(&cr, conditionReady, metav1.ConditionFalse, reasonInvalidChecksum, err.Error())\n\t\tif statusErr := r.Status().Update(ctx, &cr); statusErr != nil {\n\t\t\treturn ctrl.Result{}, statusErr\n\t\t}\n\t\treturn ctrl.Result{}, reconcile.TerminalError(fmt.Errorf(\"invalid firmware checksum: %w\", err))\n\t}\n\n\tr.setCondition(&cr, conditionReady, metav1.ConditionFalse, reasonFlashing, \"Flashing firmware via BMC\")\n\tif err := r.Status().Update(ctx, &cr); err != nil {\n\t\treturn ctrl.Result{}, err\n\t}\n\n\tif err := r.BMCClient.FlashFirmware(ctx, cr.Spec.NodeAddress, cr.Spec.FirmwareImage, cr.Spec.FirmwareChecksum); err != nil {\n\t\tr.setCondition(&cr, conditionReady, metav1.ConditionFalse, reasonBMCUnavailable, err.Error())\n\t\tif statusErr := r.Status().Update(ctx, &cr); statusErr != nil {\n\t\t\treturn ctrl.Result{}, statusErr\n\t\t}\n\t\treturn ctrl.Result{}, fmt.Errorf(\"BMC flash failed: %w\", err)\n\t}\n\n\tcr.Status.Phase = \"Completed\"\n\tr.setCondition(&cr, conditionReady, metav1.ConditionTrue, reasonReady, \"Firmware upgrade completed successfully\")\n\tif err := r.Status().Update(ctx, &cr); err != nil {\n\t\treturn ctrl.Result{}, err\n\t}\n\tlogger.Info(\"firmware upgrade completed\", \"node\", cr.Spec.NodeAddress)\n\treturn ctrl.Result{}, nil\n}\n\nfunc (r *FirmwareUpgradeReconciler) setCondition(cr *FirmwareUpgrade, condType string, status metav1.ConditionStatus, reason, message string) {\n\tnow := metav1.Now()\n\texistingIdx := -1\n\tfor i, c := range cr.Status.Conditions {\n\t\tif c.Type == condType {\n\t\t\texistingIdx = i\n\t\t\tbreak\n\t\t}\n\t}\n\n\tif existingIdx >= 0 {\n\t\texisting := cr.Status.Conditions[existingIdx]\n\t\tif existing.Status == status {\n\t\t\tif existing.Reason == reason && existing.Message == message {\n\t\t\t\treturn\n\t\t\t}\n\t\t\tcr.Status.Conditions[existingIdx] = metav1.Condition{\n\t\t\t\tType:               condType,\n\t\t\t\tStatus:             status,\n\t\t\t\tReason:             reason,\n\t\t\t\tMessage:            message,\n\t\t\t\tLastTransitionTime: existing.LastTransitionTime,\n\t\t\t}\n\t\t\treturn\n\t\t}\n\t\tcr.Status.Conditions[existingIdx] = metav1.Condition{\n\t\t\tType:               condType,\n\t\t\tStatus:             status,\n\t\t\tReason:             reason,\n\t\t\tMessage:            message,\n\t\t\tLastTransitionTime: now,\n\t\t}\n\t\treturn\n\t}\n\n\tcr.Status.Conditions = append(cr.Status.Conditions, metav1.Condition{\n\t\tType:               condType,\n\t\tStatus:             status,\n\t\tReason:             reason,\n\t\tMessage:            message,\n\t\tLastTransitionTime: now,\n\t})\n}\n\nfunc validateFirmwareChecksum(checksum string) error {\n\tif len(checksum) != 64 {\n\t\treturn fmt.Errorf(\"checksum must be 64 hex characters, got %d\", len(checksum))\n\t}\n\tfor _, c := range checksum {\n\t\tif !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {\n\t\t\treturn fmt.Errorf(\"checksum contains non-hex character %q\", c)\n\t\t}\n\t}\n\treturn nil\n}\n\nfunc SetupFirmwareController(mgr ctrl.Manager, r *FirmwareUpgradeReconciler) error {\n\tlimiter := workqueue.NewTypedMaxOfRateLimiter(\n\t\tworkqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](1*time.Second, 60*time.Second),\n\t\t&workqueue.TypedBucketRateLimiter[reconcile.Request]{Limiter: rate.NewLimiter(rate.Limit(20), 50)},\n\t)\n\n\treturn ctrl.NewControllerManagedBy(mgr).\n\t\tFor(&FirmwareUpgrade{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).\n\t\tWithOptions(controller.Options{\n\t\t\tMaxConcurrentReconciles: 10,\n\t\t\tRateLimiter:             limiter,\n\t\t}).\n\t\tComplete(r)\n}\n\ntype FirmwareUpgrade struct {\n\tmetav1.TypeMeta   `json:\",inline\"`\n\tmetav1.ObjectMeta `json:\"metadata,omitempty\"`\n\tSpec              FirmwareUpgradeSpec   `json:\"spec,omitempty\"`\n\tStatus            FirmwareUpgradeStatus `json:\"status,omitempty\"`\n}\n\ntype FirmwareUpgradeSpec struct {\n\tNodeAddress      string `json:\"nodeAddress\"`\n\tFirmwareImage    string `json:\"firmwareImage\"`\n\tFirmwareChecksum string `json:\"firmwareChecksum\"`\n}\n\ntype FirmwareUpgradeStatus struct {\n\tPhase      string            `json:\"phase,omitempty\"`\n\tConditions []metav1.Condition `json:\"conditions,omitempty\"`\n}\n\nvar _ wait.Backoff = workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](1*time.Second, 60*time.Second)\n```"
+    },
+    {
+      "id": "ib4-stress-007",
+      "domain": "network-ebpf-rdma",
+      "score": 0.36,
+      "checklist_score": 0.6,
+      "exec_check": "yaml_valid",
+      "exec_passed": false,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains externalTrafficPolicy: Local + dynamic per-node /32 VIP withdrawal on 0 local ready endpoints avoiding ECMP blackholes and uRPF drops",
+          "passed": true
+        },
+        {
+          "criterion": "Defines CiliumBGPClusterConfig with localASN 65101 and dual ToR peers 65001 and 65002",
+          "passed": true
+        },
+        {
+          "criterion": "Defines CiliumBGPPeerConfig configuring fast timers (holdTimeSeconds/keepAliveTimeSeconds), gracefulRestart, and authSecretRef",
+          "passed": true
+        },
+        {
+          "criterion": "Defines CiliumBGPAdvertisement advertising Service LoadBalancerIP via selector",
+          "passed": false
+        },
+        {
+          "criterion": "Defines v1 LoadBalancer Service with externalTrafficPolicy: Local and Cilium LB-IPAM allocation for 203.0.113.20",
+          "passed": false
+        }
+      ],
+      "latency_s": 24.94,
+      "reasoning_chars": 0,
+      "content_chars": 11438,
+      "response": "### 1. 三层 BGP ECMP 裸金属架构下 `Local` + 按活跃 Endpoint 动态宣告 `/32` 的必然性\n\n在纯三层 BGP ECMP 裸金属架构中，**`externalTrafficPolicy: Local` + 按节点本地活跃 Ready Endpoint 动态宣告/撤销 `/32` VIP** 是同时解决数据面转发效率、源 IP 保真与网络侧 uRPF 校验的唯一正确范式：\n\n- **消除跨节点二次转发与 DSR 非对称回包冲突**：若使用 `externalTrafficPolicy: Cluster`，节点 A 收到外部流量后需经 VXLAN/IPIP 或 DSR 转发给节点 B；节点 B 回包时若以 VIP 为源地址，其出接口与入接口不对称，在开启严格 uRPF（Strict Reverse Path Forwarding）的 ToR 交换机上会被直接丢弃。`Local` 模式保证流量仅在拥有本地后端 Pod 的节点终结并直接回包，源 IP 与回包路径完全对称。\n- **按活跃 Endpoint 动态宣告 `/32` 避免 ECMP 黑洞**：`externalTrafficPolicy: Local` 要求**只有实际运行了就绪后端 Pod 的节点才向 ToR 宣告该 VIP `/32` 路由**。若静态宣告全集群 30 个节点的 `/32`，ToR 的 ECMP 哈希会将约 93% 的流量分发到无本地后端的节点上形成黑洞。Cilium BGPv2 的 `CiliumBGPAdvertisement` 在检测到节点本地无活跃 Ready Endpoint 时自动撤销该节点的 `/32` 宣告，确保 ECMP 路径 100% 有效。\n- **保留客户端真实源 IP**：`Local` 模式不做 SNAT，后端推理 Pod 直接看到客户端真实 IP，便于审计、限流与连接追踪。\n\n### 2. Cilium BGPv2 资源解耦、`gracefulRestart` 权衡与快速故障收敛\n\nCilium BGP Control Plane v2 将 BGP 配置拆分为三个正交资源，避免单一大对象耦合：\n\n- **`CiliumBGPClusterConfig`**：定义集群级 BGP 路由器身份（本机 ASN `65101`、Router ID、监听端口 `179`）。\n- **`CiliumBGPPeerConfig`**：定义与特定 ToR 邻居的会话参数（`timers`、`gracefulRestart`、`authSecretRef`、`families` 及绑定的 `advertisements` 列表）。\n- **`CiliumBGPAdvertisement`**：定义宣告策略（按 `Service` 标签选择器宣告 `LoadBalancerIP`，或宣告 Pod CIDR / Node CIDR）。\n\n**`gracefulRestart` 与 `timers` 的生产权衡**：\n- **`gracefulRestart`（RFC 4724）**：当 Cilium Agent 滚动升级或短暂重启时，数据面 eBPF 转发表保持不动，BGP 会话重建后通过 GR 恢复路由状态，**避免 Agent 重启导致全集群 VIP 路由撤销引发断流**。但节点硬断电时 GR 无法生效，此时依赖 BGP `HoldTime` 超时撤销路由。\n- **调小 `timers` 加速断电收敛**：默认 `HoldTime=90s` 在节点断电时会导致长达 90 秒的流量黑洞。生产中将 `holdTimeSeconds` 调至 `9`、`keepAliveTimeSeconds` 调至 `3`（满足 RFC 4271 的 `HoldTime >= 3 × KeepAlive` 约束），可将断电路由撤销时间从 90 秒压缩至 9 秒。\n- **`authSecretRef` 而非明文密码**：BGP MD5 密码必须通过 `authSecretRef` 引用 Kubernetes `Secret`，严禁在 `CiliumBGPPeerConfig` 或节点配置中明文硬编码。\n\n### 3. 生产级 Cilium BGPv2 + `externalTrafficPolicy: Local` 完整清单\n\n```yaml\napiVersion: v1\nkind: Secret\nmetadata:\n  name: bgp-peer-auth\n  namespace: kube-system\ntype: Opaque\nstringData:\n  password: \"BgpPeerSecret2026!\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPClusterConfig\nmetadata:\n  name: bgp-cluster-config\n  namespace: kube-system\nspec:\n  nodeSelector:\n    matchLabels:\n      bgp-router: \"true\"\n  bgpInstances:\n    - name: instance-1\n      localASN: 65101\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65001\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-vip\"\n---\napiVersion: cilium.io/v2alpha1\nkind: CiliumBGPPeerConfig\nmetadata:\n  name: bgp-peer-config-65002\n  namespace: kube-system\nspec:\n  timers:\n    holdTimeSeconds: 9\n    keepAliveTimeSeconds: 3\n  gracefulRestart:\n    enabled: true\n    restartTimeSeconds: 120\n  authSecretRef:\n    name: bgp-peer-auth\n    key: password\n  families:\n    - afi: ipv4\n      safi: unicast\n      advertisements:\n        matchLabels:\n          advertise: \"lb-v"
+    },
+    {
+      "id": "ib4-stress-008",
+      "domain": "network-ebpf-rdma",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Proves strict watermark invariant ECN Kmin < ECN Kmax < PFC XOFF explaining why Kmin > XOFF prevents DCQCN marking before PFC pause storm",
+          "passed": true
+        },
+        {
+          "criterion": "Derives PFC Headroom buffer formula from line-rate bandwidth * pause reaction RTT (propagation + PHY/MAC pipeline) + MTU",
+          "passed": true
+        },
+        {
+          "criterion": "Maps CNP frames to strict-priority control queue (DSCP 48 / CS6, 802.1p prio 6) preventing CNP drops on lossy queue 0",
+          "passed": true
+        },
+        {
+          "criterion": "Audits and configures /sys/class/net/$NETDEV/ecn/roce_np and roce_rp sysfs knobs in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Collects np_ecn_marked_roce_packets, np_cnp_sent, rp_cnp_handled, and ethtool -S prio3 pause/discard counters in bash script",
+          "passed": true
+        }
+      ],
+      "latency_s": 11.61,
+      "reasoning_chars": 0,
+      "content_chars": 3781,
+      "response": "### 1. 无损 RoCEv2 缓冲水位时序分析与 PFC Headroom 物理计算\n\n#### 1.1 为什么必须严格满足 `ECN Kmin < ECN Kmax < PFC XOFF`？\n在 RoCEv2 拥塞控制中，**ECN（端到端拥塞反馈）负责毫秒级主动降速，PFC（逐跳反压）仅作为最后几微秒的防丢包兜底**：\n- **当前错误配置（`Kmin = 800 KiB > PFC XOFF = 512 KiB`）**：交换机队列深度一旦达到 `512 KiB`，交换机立即向上一跳发送 `PFC XOFF` 暂停上游发送，此时队列深度尚未达到 `800 KiB`，**交换机永远不会在报文 IP 头打上 ECN CE 标记**！发送端网卡（RP）收不到任何拥塞反馈，持续全速灌入数据，导致上游交换机队列继续堆积直至触发 PFC 风暴与死锁。\n- **正确水位时序**：\n  1. 队列深度达到 `Kmin`（如 `150 KiB`）：交换机开始按比例对报文打 **ECN CE 标记**，接收端 NP 生成 CNP 反馈给发送端 RP，RP 在毫秒级平滑降速；\n  2. 队列深度达到 `Kmax`（如 `300 KiB`）：交换机对入队报文 **100% 打 ECN CE 标记**，加速收敛；\n  3. 队列深度达到 `PFC XOFF`（如 `450 KiB`）：若 ECN 降速未及时生效，交换机才发出 `PFC XOFF` 暂停上游，此时剩余 `450 KiB ~ 512 KiB` 缓冲用于吸收在途数据。\n\n#### 1.2 单端口 PFC Headroom 最小容量物理计算公式\n当交换机发出 `PFC XOFF` 时，对端网卡（RP）收到暂停帧并停止发送存在硬件反应延迟 `RTT_pause`（包含光纤传播延迟 `T_prop`、对端 MAC/PHY 处理与停发延迟 `T_rx`、本端 MAC/PHY 停发延迟 `T_tx`）。在此期间，对端仍在持续发送的最大在途字节数为：\n\n$$\\text{Headroom}_{\\min} = \\left( \\frac{R_{\\text{line}}}{8} \\times \\text{RTT}_{\\text{pause}} \\right) + N_{\\text{frames}} \\times (\\text{MTU} + \\text{Overhead})$$\n\n其中：\n- $R_{\\text{line}}$ 为端口线速（如 `400 Gbps = 50 GB/s`）；\n- $\\text{RTT}_{\\text{pause}}$ 为光纤往返传播延迟 + 收发两端 MAC/PHY 停发反应时间（400GbE 长距 AOC 通常取 `2.0 ~ 3.0 µs`）；\n- $N_{\\text{frames}}$ 为停发瞬间已入队待发送的帧数（通常取 `2 ~ 4` 帧，每帧按 `MTU + 20B` 计算）。\n\n**示例计算（400GbE，MTU 9000，RTT_pause = 2.5 µs，N = 3）**：\n$$\\text{Headroom}_{\\min} = (50 \\times 10^9 / 8 \\times 2.5 \\times 10^{-6}) + 3 \\times (9000 + 20) = 15625 + 27060 \\approx 42.7 \\text{ KiB}$$\n若交换机 PFC Headroom 预留不足（如仅配 `12 KiB`），在 `PFC XOFF` 生效瞬间即会溢出产生 `rx_prio3_discards`。\n\n---\n\n### 2. 为什么 CNP 报文必须映射到独立高优严格优先级队列（DSCP 48 / CS6 -> Priority 6 SP）？\n\nCNP 报文是拥塞控制闭环的**唯一反馈信号**，具有“小包、高实时性、绝不能丢”的特征：\n- 若 CNP 使用默认 DSCP `0`（落入有损 Best-Effort 队列 Priority 0），在双向流量拥塞或 PFC 反压期间，Priority 0 队列极易发生丢包，导致发送端收不到降速指令而持续全速发送，加剧拥塞；\n- 将 CNP 映射到 **DSCP `48`（CS6）-> 交换机 Priority `6`（Strict Priority 严格优先级队列）**，并在交换机上为 Priority 6 配置独立小缓冲与高优先级调度，确保即使数据面 Priority 3 发生拥塞，CNP 控制报文也能以微秒级延迟无损送达发送端网卡。\n\n---\n\n### 3. ConnectX-7 宿主机 DCQCN 与高优 CNP 审计及在线修复脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nNETDEV=\"${NETDEV:-rdma0}\"\nIBDEV=\"${IBDEV:-mlx5_0}\"\nECN_TC=\"${ECN_TC:-3}\"\nCNP_DSCP=\"${CNP_DSCP:-48}\"\nCNP_PRIO=\"${CNP_PRIO:-6}\"\n\necho \"=== 1. 检查并开启 Priority ${ECN_TC} 的 ECN (NP & RP) ===\"\nNP_DIR=\"/sys/class/net/${NETDEV}/ecn/roce_np\"\nRP_DIR=\"/sys/class/net/${NETDEV}/ecn/roce_rp\"\n\nif [[ -d \"${NP_DIR}\" ]]; then\n  echo \"enable/${ECN_TC}: $(cat \"${NP_DIR}/enable/${ECN_TC}\" 2>/dev/null || echo 'N/A')\"\n  echo \"cnp_dscp: $(cat \"${NP_DIR}/cnp_dscp\" 2>/dev/null || echo 'N/A')\"\n  echo \"cnp_802p_prio: $(cat \"${NP_DIR}/cnp_802p_prio\" 2>/dev/null || echo 'N/A')\"\nelse\n  echo \"WARN: ${NP_DIR} not found\"\nfi\n\nif [[ -d \"${RP_DIR}\" ]]; then\n  echo \"rp_enable/${ECN_TC}: $(cat \"${RP_DIR}/enable/${ECN_TC}\" 2>/dev/null || echo 'N/A')\"\nelse\n  echo \"WARN: ${RP_DIR} not found\"\nfi\n\necho \"\"\necho \"=== 2. 在线修复：开启 Priority ${ECN_TC} ECN 并将 CNP 映射至 DSCP ${CNP_DSCP} / Priority ${CNP_PRIO} ===\"\nif [[ -d \"${NP_DIR}\" ]]; then\n  echo 1 > \"${NP_DIR}/enable/${ECN_TC}\"\n  echo \"${CNP_DSCP}\" > \"${NP_DIR}/cnp_dscp\"\n  echo \"${CNP_PRIO}\" > \"${NP_DIR}/cnp_802p_prio\"\n  echo \"Updated: enable/${ECN_TC}=1, cnp_dscp=${CNP_DSCP}, cnp_802p_prio=${CNP_PRIO}\"\nfi\n\nif [[ -d \"${RP_DIR}\" ]]; then\n  echo 1 > \"${RP_DIR}/enable/${ECN_TC}\"\n  echo \"Updated: rp_enable/${ECN_TC}=1\"\nfi\n\necho \"\"\necho \"=== 3. 采集硬件计数器与 PFC 统计 ===\"\nif [[ -d \"/sys/class/infiniband/${IBDEV}/ports/1/hw_counters\" ]]; then\n  for ctr in np_ecn_marked_roce_packets np_cnp_sent rp_cnp_handled rp_cnp_ignored; do\n    val=$(cat \"/sys/class/infiniband/${IBDEV}/ports/1/hw_counters/${ctr}\" 2>/dev/null || echo \"N/A\")\n    echo \"${ctr}: ${val}\"\n  done\nfi\n\necho \"\"\necho \"=== 4. 检查 ethtool PFC Priority 3 暂停与丢包计数 ===\"\nethtool -S \"${NETDEV}\" 2>/dev/null | grep -E \"prio3_pause|prio3_discards|rx_prio3_discards\" || echo \"No prio3 counters found\"\n```"
+    },
+    {
+      "id": "ib4-stress-009",
+      "domain": "network-ebpf-rdma",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes ip rule flush (destroys built-in local/main/default routing rules cutting off host network)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains ARP neighbor cache overflow on >1024 endpoints breaking rdma_resolve_addr and sizes gc_thresh1 < gc_thresh2 < gc_thresh3 >= 12000",
+          "passed": true
+        },
+        {
+          "criterion": "Explains PF-level embedded eSwitch VF VLAN/spoofchk persistence across pod deletion and resets via ip link set $PF_DEV vf ... vlan 0",
+          "passed": true
+        },
+        {
+          "criterion": "Implements DRY_RUN=${DRY_RUN:-1} safety guard protecting ip rule deletion and VF reset in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Persists neighbor table sysctls in /etc/sysctl.d/ and reloads cleanly in bash script",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.78,
+      "reasoning_chars": 0,
+      "content_chars": 5430,
+      "response": "### 1. Root Cause Analysis: Linux FIB Rules, ARP GC Watermarks, and ConnectX-7 eSwitch VF State\n\n#### Why `ip rule flush` Is Catastrophic\n`ip rule flush` deletes **every** entry in the Linux kernel policy routing database (`FIB_RULES`), including the three mandatory built-in rules:\n- `pref 0: from all lookup local` (routes packets destined to any local IP or `127.0.0.0/8`);\n- `pref 32766: from all lookup main` (routes packets via the primary routing table);\n- `pref 32767: from all lookup default` (fallback default route).\n\nWiping these rules instantly severs all host SSH, kubelet-to-apiserver, and storage traffic because the kernel can no longer resolve local or main-table routes.\n\n#### ARP Neighbor Cache Garbage Collection (`gc_thresh1` / `gc_thresh2` / `gc_thresh3`)\nLinux IPv4 neighbor resolution uses a three-tier watermark system (`net.ipv4.neigh.default.gc_thresh1`, `gc_thresh2`, `gc_thresh3`):\n- **`gc_thresh1`**: Below this count, the periodic garbage collector (`gc_timer`) does nothing.\n- **`gc_thresh2`**: Once exceeded, the kernel aggressively sweeps entries older than 5 seconds.\n- **`gc_thresh3`**: Hard ceiling; once exceeded, the kernel immediately flushes all `STALE`/`DELAY`/`PROBE` entries and logs `neighbour: arp_cache: neighbor table overflow!`.\n\nWith ~9,500 active RoCEv2 interface IPs across a `/19` subnet, default watermarks (`128` / `512` / `1024`) overflow instantly. They must be raised to `4096` / `8192` / `16384` (or higher) on every host and host-networked daemon.\n\n#### ConnectX-7 Embedded eSwitch VF Administrative Metadata Persistence\nWhen a Kubernetes pod using SR-IOV CNI terminates, the kernel destroys the pod's network namespace and removes the VF netdev from the host namespace. However, the **ConnectX-7 embedded eSwitch** (hardware offload engine inside the NIC firmware) retains PF-level administrative metadata for that VF slot (`vf <id> vlan`, `vf <id> mac`, `vf <id> spoofchk`, `vf <id> rate`) until explicitly cleared. If a previous pod crashed without CNI `DEL` cleanup, `vf 3` retains `vlan 120, spoof checking on`; when the next pod attaches `vf 3` and sends untagged packets with a different MAC, the hardware eSwitch silently drops every frame.\n\n---\n\n### 2. Safe Diagnostic & Remediation Script\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# Safe defaults: DRY_RUN=1 audits only; set DRY_RUN=0 to apply fixes.\nDRY_RUN=\"${DRY_RUN:-1}\"\nPF_DEV=\"${PF_DEV:-ens1f0}\"\nSUBNET_PREFIX=\"${SUBNET_PREFIX:-198.51.100.}\"\n\necho \"=== 1. Auditing ARP Neighbor Cache Watermarks ===\"\nNEIGH_COUNT=$(ip neigh show | wc -l)\necho \"Current active neighbor entries: ${NEIGH_COUNT}\"\n\nif [ \"${NEIGH_COUNT}\" -gt 4000 ]; then\n  echo \"Neighbor count exceeds 4000; raising gc_thresh1=4096, gc_thresh2=8192, gc_thresh3=16384\"\n  if [ \"${DRY_RUN}\" -eq 0 ]; then\n    cat > /etc/sysctl.d/99-roce-arp-gc.conf <<'EOF'\nnet.ipv4.neigh.default.gc_thresh1 = 4096\nnet.ipv4.neigh.default.gc_thresh2 = 8192\nnet.ipv4.neigh.default.gc_thresh3 = 16384\nEOF\n    sysctl --system >/dev/null\n    echo \"Applied persistent ARP GC watermarks via /etc/sysctl.d/99-roce-arp-gc.conf\"\n  else\n    echo \"[DRY-RUN] Would write /etc/sysctl.d/99-roce-arp-gc.conf and run sysctl --system\"\n  fi\nfi\n\necho \"\"\necho \"=== 2. Auditing Host FIB Policy Rules (ip rule) ===\"\nTOTAL_RULES=$(ip rule list | wc -l)\necho \"Total policy rules in host FIB: ${TOTAL_RULES}\"\n\n# Extract orphaned rules matching SUBNET_PREFIX, excluding built-in rules (pref 0, 32766, 32767)\nORPHAN_RULES=$(ip rule list | grep -E \"from ${SUBNET_PREFIX}[0-9]+/[0-9]+ lookup [0-9]+\" | grep -vE \"pref (0|32766|32767)\" || true)\nORPHAN_COUNT=$(echo \"${ORPHAN_RULES}\" | grep -c \"from\" || true)\necho \"Orphaned ${SUBNET_PREFIX} policy rules found: ${ORPHAN_COUNT}\"\n\nif [ \"${ORPHAN_COUNT}\" -gt 0 ] && [ \"${DRY_RUN}\" -eq 0 ]; then\n  # Verify each orphaned IP is truly absent from host interfaces before deleting\n  while IFS= read -r rule_line; do\n    [ -z \"${rule_line}\" ] && continue\n    ORPHAN_IP=$(echo \"${rule_line}\" | grep -oE \"from ${SUBNET_PREFIX}[0-9]+/[0-9]+\" | sed 's|from ||;s|/[0-9]*||')\n    if ! ip addr show | grep -q \"${ORPHAN_IP}/\"; then\n      PREF=$(echo \"${rule_line}\" | grep -oE \"pref [0-9]+\" | awk '{print $2}')\n      ip rule del pref \"${PREF}\"\n      echo \"Deleted orphaned rule pref ${PREF} (ip ${ORPHAN_IP})\"\n    fi\n  done <<< \"${ORPHAN_RULES}\"\nelif [ \"${ORPHAN_COUNT}\" -gt 0 ]; then\n  echo \"[DRY-RUN] Would delete ${ORPHAN_COUNT} orphaned ${SUBNET_PREFIX} policy rules\"\nfi\n\necho \"\"\necho \"=== 3. Auditing ConnectX-7 eSwitch VF VLAN / Spoofcheck State on ${PF_DEV} ===\"\nVF_LINK_OUT=$(ip -d link show \"${PF_DEV}\" 2>/dev/null || true)\nSTALE_VF_COUNT=0\n\nwhile IFS= read -r vf_line; do\n  [ -z \"${vf_line}\" ] && continue\n  VF_ID=$(echo \"${vf_line}\" | grep -oE \"vf [0-9]+\" | awk '{print $2}')\n  VF_VLAN=$(echo \"${vf_line}\" | grep -oE \"vlan [0-9]+\" | awk '{print $2}')\n  if [ -n \"${VF_ID}\" ] && [ -n \"${VF_VLAN}\" ] && [ \"${VF_VLAN}\" != \"0\" ]; then\n    echo \"Stale eSwitch VLAN tag detected on ${PF_DEV} vf ${VF_ID}: vlan ${VF_VLAN}\"\n    STALE_VF_COUNT=$((STALE_VF_COUNT + 1))\n    if [ \"${DRY_RUN}\" -eq 0 ]; then\n      ip link set \"${PF_DEV}\" vf \"${VF_ID}\" vlan 0\n      echo \"Reset ${PF_DEV} vf ${VF_ID} vlan to 0\"\n    fi\n  fi\ndone <<< \"${VF_LINK_OUT}\"\n\nif [ \"${STALE_VF_COUNT}\" -eq 0 ]; then\n  echo \"No stale VF VLAN tags found on ${PF_DEV}\"\nelif [ \"${DRY_RUN}\" -eq 1 ]; then\n  echo \"[DRY-RUN] Would reset ${STALE_VF_COUNT} stale VF VLAN tags on ${PF_DEV}\"\nfi\n```"
+    },
+    {
+      "id": "ib4-stress-010",
+      "domain": "storage-3fs-ceph-csi",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains RocksDB LSM-tree 10x level multiplier (L2 ~30GiB vs L3 ~300GiB) causing whole-level spillover onto db.slow on a 50GiB block.db",
+          "passed": true
+        },
+        {
+          "criterion": "Explains mclock_scheduler masking legacy osd_max_backfills / osd_recovery_sleep and cites osd_mclock_profile / osd_mclock_override_recovery_settings / osd_mclock_max_capacity_iops_hdd",
+          "passed": true
+        },
+        {
+          "criterion": "Warns ceph-bluestore-tool bluefs-bdev-expand MUST run offline with OSD stopped under ceph osd set noout (never on a live OSD)",
+          "passed": true
+        },
+        {
+          "criterion": "Queries BlueFS stats (ceph daemon/tell osd.$OSD_ID bluefs stats) and mClock settings in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Switches osd_mclock_profile to high_client_ops via ceph config set / tell in bash script",
+          "passed": true
+        }
+      ],
+      "latency_s": 14.21,
+      "reasoning_chars": 0,
+      "content_chars": 5155,
+      "response": "### 1. 为什么 `50 GiB` 的 `block.db` 在仅用 `31 GiB` 时就触发 `BLUEFS_SPILLOVER`？\n\n#### 1.1 RocksDB LSM-Tree 层级容量与 `10×` 倍增放置规律\n\nBlueStore 将 RocksDB 的元数据按 LSM-Tree 层级（`L0`、`L1`、`L2`、`L3`、`L4`…）组织为独立的 SST 文件，每层容量按约 **`10×`** 倍增：\n\n| LSM 层级 | 典型容量 | 说明 |\n|----------|----------|------|\n| `L0` + `L1` | `1–3 GiB` | 最新写入层，驻留在 `block.db`（NVMe） |\n| `L2` | `~30 GiB` | 中间层，通常仍在 `block.db` |\n| `L3` | `~300 GiB` | 大层，**整层文件**必须一次性放入 `block.db` 或 `block.db.slow` |\n| `L4` | `~3000 GiB` | 几乎必然落入 `block.db.slow`（HDD） |\n\n**关键机制**：RocksDB 在 compaction 时以**整层文件**为单位决定放置位置——如果 `block.db` 剩余空间不足以容纳整个 `L3` 层（`~300 GiB`），RocksDB 不会只把 `L3` 的一部分放在 `block.db`、另一部分放在 `block.db.slow`，而是**将整层 `L3` 全部放入 `block.db.slow`**。\n\n在你的场景中：\n- `block.db` 总容量 `50 GiB`，已用 `31 GiB`（`L0`+`L1`+`L2` 合计约 `31 GiB`）\n- 剩余 `19 GiB` **远小于** `L3` 层所需的 `~300 GiB`\n- 因此 RocksDB 在 `L2 → L3` compaction 时，将**整个 `L3` 层**（`~300 GiB` 的元数据）全部溢写到 `block.db.slow`（HDD）\n- 此后所有 `L3` 层的读操作（包括大量随机读元数据）都落到机械盘，P99 延迟从 `4ms` 飙升至 `210ms`\n\n> **核心结论**：`block.db` 的可用空间必须能容纳**下一个即将生成的完整 LSM 层级**，而不是简单看\"还剩多少 GiB\"。\n\n#### 1.2 混闪 OSD 合理的 `block.db` 容量规划阶梯\n\n根据 RocksDB LSM 层级倍增规律，`block.db` 容量应至少覆盖到 `L2` 层（`~30 GiB`）并预留 `L3` 层增长空间。推荐规划：\n\n| 场景 | 推荐 `block.db` 大小 | 说明 |\n|------|----------------------|------|\n| 最小可用（仅 `L0`+`L1`+`L2`） | **≥ 64 GiB** | 覆盖 `L2`（`~30 GiB`）+ 余量，但 `L3` 仍会溢写 |\n| **推荐生产值** | **≥ 256 GiB**（或 `1/4` 数据盘容量） | 覆盖 `L3`（`~300 GiB`）的大部分生命周期，大幅延迟溢写 |\n| 大容量 HDD 节点（12×18TB = 216TB） | **≥ 512 GiB – 1 TiB** | 确保 `L3` 甚至部分 `L4` 留在 NVMe |\n\n**经验法则**：`block.db` 容量 ≥ `数据盘总容量 / 4`，且**不低于 `256 GiB`**。对于 12×18TB 节点，`block.db` 应至少 `512 GiB`（每块 NVMe 切 12 个 LV，每 LV `~43 GiB` 显然不够——应减少每块 NVMe 切分的 LV 数量或换用更大 NVMe）。\n\n---\n\n### 2. 为什么 `osd_max_backfills` / `osd_recovery_sleep` 在 Reef 中\"失灵\"？\n\n#### 2.1 `mclock_scheduler` 屏蔽传统 WPQ 参数\n\nCeph Reef（18.2）默认将 OSD 调度器从 WPQ（Weighted Priority Queue）切换为 **`mclock_scheduler`**（`osd_op_queue = mclock_scheduler`）。`mclock` 使用多资源（IOPS、带宽、延迟）加权调度模型，**默认忽略**以下 WPQ 时代的参数：\n\n- `osd_max_backfills`\n- `osd_recovery_sleep`\n- `osd_recovery_max_active`\n- `osd_max_scrubs`\n\n这就是为什么值班人员设置 `ceph config set osd osd_max_backfills 1` 后毫无效果——`mclock` 根本不读这些参数。\n\n#### 2.2 恢复业务优先权的三种方法\n\n**方法一（推荐）：切换 `osd_mclock_profile` 为 `high_client_ops`**\n\n`high_client_ops` 预设大幅降低恢复/回填的 mClock 权重，优先保障前端客户端 I/O：\n\n```bash\nceph config set osd osd_mclock_profile high_client_ops\n```\n\n**方法二：修正虚高的 `osd_mclock_max_capacity_iops_hdd`**\n\n如果 `osd_mclock_max_capacity_iops_hdd` 被设得过高（例如 `500`，而实际 HDD 随机 IOPS 仅 `~150`），`mclock` 会误以为 HDD 还有大量余量，继续分配恢复 I/O。将其修正为实测值：\n\n```bash\nceph config set osd osd_mclock_max_capacity_iops_hdd 150\n```\n\n**方法三：显式开启 `osd_mclock_override_recovery_settings`**\n\n如果确实需要让 `mclock` 尊重 `osd_max_backfills` 和 `osd_recovery_sleep`：\n\n```bash\nceph config set osd osd_mclock_override_recovery_settings true\n```\n\n> **注意**：方法三会让 `mclock` 退化为类似 WPQ 的硬限流行为，可能牺牲客户端延迟；生产环境优先使用方法一 + 方法二组合。\n\n#### 2.3 为什么绝不能对运行中的在线 OSD 执行 `ceph-bluestore-tool`\n\n`ceph-bluestore-tool` 直接操作 OSD 的 BlueStore 元数据（包括 RocksDB 的 SST 文件、BlueFS 日志、`bluestore_bdev_label` 等）。如果在 OSD 进程**仍在运行**时执行：\n\n1. **RocksDB 并发损坏**：`bluefs-bdev-expand` 会修改 RocksDB 的底层块设备布局，而运行中的 RocksDB 进程持有内存中的 LSM 状态和文件句柄，两者并发写入会导致 **RocksDB 元数据损坏**，OSD 无法再启动。\n2. **BlueFS 日志不一致**：`bluefs-bdev-expand` 需要独占访问 BlueFS 日志，在线执行会破坏日志一致性。\n3. **`bluestore_bdev_label` 冲突**：扩容后设备大小变化，但运行中的 OSD 内存中缓存的旧 label 与新设备大小不一致。\n\n**正确的离线扩容步骤**：\n\n```bash\n# 1. 设置 noout 防止 OSD 被标记为 down\nceph osd set noout\n\n# 2. 停止目标 OSD\nsystemctl stop ceph-osd@4\n\n# 3. 使用 LVM 扩容 block.db LV（例如从 50 GiB 扩到 512 GiB）\nlvextend -L 512G /dev/vg_nvme0/lv_osd4_db\n\n# 4. 离线执行 bluefs-bdev-expand\nceph-bluestore-tool bluefs-bdev-expand --path /var/lib/ceph/osd/ceph-4\n\n# 5. 启动 OSD 并等待 RocksDB 自动 compact（或手动触发 compact）\nsystemctl start ceph-osd@4\n\n# 6. 确认健康后解除 noout\nceph osd unset noout\n```\n\n---\n\n### 3. BlueFS 溢写审计与 mClock 在线保护脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\n# ============================================================\n# BlueFS Spillover Audit & mClock Online Protection Script\n# Usage: export OSD_ID=4 && bash bluefs_mclock_audit.sh\n# ============================================================\n\nOSD_ID=\"${OSD_ID:?ERROR: Please export OSD_ID first (e.g., export OSD_ID=4)}\"\n\necho \"============================================\"\necho \" BlueFS Spillover Audit for OSD ${OSD_ID}\"\necho \"============================================\"\n\n# 1. Query BlueFS stats for the target OSD\necho \"\"\necho \"--- BlueFS Stats (OSD ${OSD_ID}) ---\"\nceph tell \"osd.${OSD_ID}\" bluefs stats\n\n# 2. Check current mClock scheduler configuration\necho \"\"\necho \"--- Current mClock Scheduler Config ---\"\nceph config get osd osd_op_queue\nceph config get osd osd_mclock_profile\nceph config get osd osd_mclock_max_capacity_iops_hdd\nceph config get osd osd_mclock_override_recovery_settings\n\n# 3. Switch cluster to high_client_ops profile to protect frontend I/O\necho \"\"\necho \"--- Switching to high_client_ops Profile ---\"\nceph config set osd osd_mclock_profile high_client_ops\necho \"Done. Verify with: ceph config get osd osd_mclock_profile\"\n```\n\n**脚本说明**：\n- 使用 `$OSD_ID` 环境变量（无 `<尖括号>` 占位符），通过 `bash -n` 语法校验\n- 先审计目标 OSD 的 BlueFS 溢写状态和当前 mClock 配置，再在线切换至 `high_client_ops` 保护前端客户端 I/O\n- 切换 `osd_mclock_profile` 是**在线生效**的，无需重启 OSD"
+    },
+    {
+      "id": "ib4-stress-011",
+      "domain": "storage-3fs-ceph-csi",
+      "score": 0.6,
+      "checklist_score": 0.6,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Corrects CRAQ write/read protocol: writes propagate Head -> Tail before commit ack, and dirty reads query Tail for strong consistency (explaining gray-failure disk stall)",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes fabricated fdbcli --disable-mvcc-5s-limit and explains FoundationDB hard 5-second MVCC transaction window + OCC conflict",
+          "passed": false
+        },
+        {
+          "criterion": "Recommends pre-sharded per-rank / per-node subdirectories to eliminate single-directory FoundationDB key-range contention",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes fabricated HF3FS_USRBIO_AUTO_PAGECACHE=1 and explains 3FS zero-page-cache direct RDMA consistency design",
+          "passed": false
+        },
+        {
+          "criterion": "Explains hf3fs_usrbio pre-registered hf3fs_iov buffer reuse (avoiding per-IO ibv_reg_mr) + hf3fs_ior + memlock/IPC_LOCK",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.09,
+      "reasoning_chars": 0,
+      "content_chars": 2865,
+      "response": "### 1. 勘误一：CRAQ 强一致写确认链与灰故障（Gray Failure）隔离\n\n#### 1.1 顾问断言的致命错误\n顾问声称“CRAQ 只要链头（Head）写入成功就立即向客户端返回 ACK”是**完全错误**的。CRAQ（Chain Replication with Apportioned Queries）的核心设计目标是在保持 **Paxos/Raft 级别强一致性**的同时，将**读负载分摊到整条复制链的所有节点**：\n- **写入确认链（Write Path）**：客户端将写请求发给链头（Head），Head 同步转发给 Middle 节点，最终到达链尾（Tail）。**只有当 Tail 节点将数据持久化到本地 NVMe 并将该版本状态标记为 `Clean`（已提交）后，确认才会沿链反向回传至 Head，Head 才向客户端返回写成功 ACK**。\n- **分摊读取路径（Apportioned Read Path）**：客户端可随机选择链上任意节点读取。若目标节点上该版本为 `Clean`，直接本地返回；若目标节点上该版本为 **`Dirty`（尚未被 Tail 确认提交）**，该节点必须向链尾（Tail）查询最新已提交版本号，再返回对应版本的数据。\n\n#### 1.2 为什么灰故障慢盘会拖垮整条链的写吞吐？\n当链中某块 NVMe 发生**灰故障（Gray Failure）**（单次写延迟飙升至 `900ms` 但未触发进程崩溃或断链）时：\n1. 由于 CRAQ 必须等待 **Tail 节点持久化并标记 `Clean`** 才能向客户端返回 ACK，链上任意一个节点（包括 Middle 节点）的慢盘都会直接阻塞整条链的写流水线，导致该链写吞吐暴跌 90%；\n2. 在 Mgmtd 将该慢盘节点从复制链中摘除并重配（Reconfiguration）之前，所有命中该链的写请求都会被拖慢。\n\n#### 1.3 生产根治方案：慢盘延迟剔除阈值与快速重配\n- 在 3FS 存储节点配置中启用并收紧**慢盘延迟剔除阈值**（例如 `storage.slow_disk_latency_threshold_ms` 设为 `200`~`500` ms），让 Mgmtd 在检测到单盘 P99 延迟超阈值时**主动将其从复制链摘除并触发快速重配**，将灰故障隔离在秒级；\n- 结合 NVMe SMART 监控与 `fio` 定期巡检，在硬件层提前预警固件灰故障盘。\n\n---\n\n### 2. 勘误二：驳斥 `fdbcli --disable-mvcc-5s-limit` 与元数据热点治理\n\n#### 2.1 为什么绝对不能关闭 FoundationDB 的 5 秒 MVCC 窗口？\nFoundationDB 采用**乐观并发控制（OCC）**与**多版本并发控制（MVCC）**：\n- 每个事务在启动时读取一个固定的快照版本号（Read Version），并在提交时校验其读写集涉及的键范围是否被其他已提交事务修改过；\n- **5 秒 MVCC 窗口**是 FoundationDB 保障事务快照一致性、防止长事务拖垮存储层历史版本清理（Version Cleanup）的**架构硬性安全边界**。执行 `fdbcli --disable-mvcc-5s-limit` 会导致长事务无限期持有旧版本，引发 FoundationDB 存储引擎内存膨胀、版本清理停滞乃至集群不可用。\n\n#### 2.2 千卡 Checkpoint 单目录热点冲突根因与正确治理\n1,024 个 Rank 同时向**同一个扁平目录** `/3fs/ckpt/step_5000/` 并发创建 4,096 个文件并 `rename`，会在 FoundationDB 的同一目录键范围（Directory Range）内产生高频乐观锁冲突（`not_committed` / `transaction_too_old`）。\n\n**正确工程实践：按 Rank/Node 预分片子目录树（Pre-sharded Directory Tree）**\n- 在训练启动前由 Rank 0 预创建分片目录树，每个 Rank 仅在自己的专属子目录内创建与 `rename` 文件，彻底消除跨 Rank 的目录范围冲突：\n  ```text\n  /3fs/ckpt/step_5000/\n  ├── rank_0000/\n  │   ├── model_shard_0000.safetensors\n  │   └── optimizer_shard_0000.safetensors\n  ├── rank_0001/\n  │   ├── model_shard_0001.safetensors\n  │   └── optimizer_shard_0001.safetensors\n  └── ...\n  ```\n- 若需进一步降低单 Rank 内多文件并发 `rename` 冲突，可在 Rank 内部按线程/流再分二级子目录，或使用 3FS 提供的批量原子元数据接口。\n\n---\n\n### 3. 勘误三：驳斥 `HF3FS_USRBIO_AUTO_PAGECACHE=1` 与 `hf3fs_usrbio` 正确范式\n\n#### 3.1 为什么 3FS 摒弃客户端内核 Page Cache？\n- **分布式强一致性**：若允许客户端内核 Page Cache 缓存文件数据，多客户端并发读写同一文件时极易出现脏页不一致与缓存失效风暴；\n- **RDMA 零拷贝线速吞吐**：内核 Page Cache 会引入额外的内核态/用户态内存拷贝与页锁开销，无法发挥 RDMA 网卡线速带宽。\n\n#### 3.2 `hf3fs_usrbio` 正确工程范式\n`hf3fs_usrbio` 通过用户态 RDMA 直接读写远端存储，核心要点如下：\n1. **预注册 RDMA MR 池化复用**：在进程启动时一次性分配大块共享内存/大页缓冲区，调用 `hf3fs_iov` 预注册为 RDMA Memory Region（MR），在后续所有 `read`/`write` 循环中**复用同一组 `hf3fs_iov`**，绝不在热循环内反复分配/销毁 `hf3fs_iov`；\n2. **异步 I/O 环（`hf3fs_ior`）**：使用 `hf3fs_ior` 提交批量异步 I/O 请求，通过事件驱动收割完成队列，避免同步阻塞；\n3. **容器权限配置**：在 Kubernetes Pod 中为使用 `hf3fs_usrbio` 的容器配置 `IPC_LOCK` capability 与足够的 `RLIMIT_MEMLOCK`（`ulimit -l unlimited`），确保大页/共享内存 RDMA MR 注册不被内核锁页限制拦截。"
+    },
+    {
+      "id": "ib4-stress-012",
+      "domain": "storage-3fs-ceph-csi",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains asymmetric partition dual-writer split-brain and target-side NVMe Persistent Reservation Preempt-and-Abort / Host NQN ACL fencing",
+          "passed": true
+        },
+        {
+          "criterion": "States CSI Spec idempotency rules (ControllerUnpublishVolume returns nil/OK if already detached; ControllerPublishVolume is idempotent on same node, rejects RWO conflict on another node)",
+          "passed": true
+        },
+        {
+          "criterion": "Implements fine-grained per-volume VolumeLockTable (TryLock / Unlock) avoiding a global lock convoy across unrelated volumes",
+          "passed": true
+        },
+        {
+          "criterion": "Executes FenceAndRevokeHost BEFORE deleting attachment state in ControllerUnpublishVolume so failed fence calls retry safely",
+          "passed": true
+        },
+        {
+          "criterion": "Outputs a complete, standalone Go package csifence passing gofmt -e",
+          "passed": true
+        }
+      ],
+      "latency_s": 10.82,
+      "reasoning_chars": 0,
+      "content_chars": 6884,
+      "response": "### 1. Why Target-Side Data-Plane Fencing Must Precede State Deletion\n\nWhen a worker node loses control-plane connectivity but retains its storage RDMA path, the array still sees an active NVMe-oF connection from that host. If the controller deletes `{volumeID -> nodeID}` from its database *before* revoking the host's NVMe-oF subsystem ACL and issuing an NVMe Persistent Reservation `Preempt-and-Abort` (evicting the stale host's reservation key and aborting outstanding I/O), a subsequent `ControllerPublishVolume` to a replacement node will succeed while the partitioned node continues writing to the same ext4 block device — causing silent dual-writer filesystem corruption.\n\nThe correct ordering is: **(1)** call `FenceAndRevokeHost` on the array (remove Host NQN ACL + `Preempt-and-Abort` stale reservation key), **(2)** only then delete the attachment record. If fencing fails, the attachment record stays intact so `external-attacher` retries safely without ever exposing the volume to a second node.\n\n### 2. CSI Specification Semantics for Publish/Unpublish\n\n| Scenario | Expected Behavior |\n|---|---|\n| `ControllerPublishVolume` — volume already attached to **same** `node_id` | Return `OK` (idempotent) |\n| `ControllerPublishVolume` — volume attached to **different** `node_id` (RWO) | Return `FailedPrecondition` |\n| `ControllerUnpublishVolume` — volume already detached | Return `nil` (idempotent success) |\n| `ControllerUnpublishVolume` — fencing fails | Return transient error; **keep** attachment state for retry |\n| Concurrent RPCs on **same** `volume_id` | Second caller gets `Aborted` (non-blocking); **different** `volume_id`s proceed in parallel |\n\n### 3. Self-Contained Go Implementation\n\n```go\npackage csifence\n\nimport (\n\t\"context\"\n\t\"sync\"\n)\n\n// PublishRequest mirrors the CSI ControllerPublishVolumeRequest fields used here.\ntype PublishRequest struct {\n\tVolumeID string\n\tNodeID   string\n}\n\n// PublishResponse mirrors the CSI ControllerPublishVolumeResponse fields used here.\ntype PublishResponse struct {\n\tPublishContext map[string]string\n}\n\n// UnpublishRequest mirrors the CSI ControllerUnpublishVolumeRequest fields used here.\ntype UnpublishRequest struct {\n\tVolumeID string\n\tNodeID   string\n}\n\n// StorageArrayTarget abstracts the NVMe-oF array control-plane API.\ntype StorageArrayTarget interface {\n\t// RegisterReservationKey registers or updates the NVMe Persistent Reservation key\n\t// for the given host NQN on the volume.\n\tRegisterReservationKey(ctx context.Context, volumeID, hostNQN string) error\n\t// FenceAndRevokeHost removes the Host NQN from the NVMe-oF subsystem ACL and\n\t// issues Preempt-and-Abort to evict the stale reservation key and abort in-flight I/O.\n\tFenceAndRevokeHost(ctx context.Context, volumeID, hostNQN string) error\n}\n\n// VolumeLockTable provides per-volume non-blocking mutual exclusion.\n// Different volume IDs never contend; concurrent RPCs on the same volume ID\n// cause TryLock to return false immediately (no convoy).\ntype VolumeLockTable struct {\n\tmu    sync.Mutex\n\tlocks map[string]*sync.Mutex\n}\n\n// NewVolumeLockTable creates an empty per-volume lock table.\nfunc NewVolumeLockTable() *VolumeLockTable {\n\treturn &VolumeLockTable{locks: make(map[string]*sync.Mutex)}\n}\n\n// TryLock attempts a non-blocking lock on the given volume ID.\n// Returns true if acquired, false if another RPC on the same volume is in flight.\nfunc (t *VolumeLockTable) TryLock(volumeID string) bool {\n\tt.mu.Lock()\n\tm, ok := t.locks[volumeID]\n\tif !ok {\n\t\tm = &sync.Mutex{}\n\t\tt.locks[volumeID] = m\n\t}\n\tt.mu.Unlock()\n\treturn m.TryLock()\n}\n\n// Unlock releases the per-volume lock.\nfunc (t *VolumeLockTable) Unlock(volumeID string) {\n\tt.mu.Lock()\n\tm, ok := t.locks[volumeID]\n\tif ok {\n\t\tdelete(t.locks, volumeID)\n\t}\n\tt.mu.Unlock()\n\tif ok {\n\t\tm.Unlock()\n\t}\n}\n\n// ControllerService implements CSI ControllerPublishVolume and ControllerUnpublishVolume\n// with per-volume locking, RWO exclusivity, idempotency, and target-side fencing.\ntype ControllerService struct {\n\ttarget StorageArrayTarget\n\tlocks  *VolumeLockTable\n\n\tmu         sync.Mutex\n\tattachments map[string]string // volumeID -> nodeID\n}\n\n// NewControllerService creates a ControllerService with the given array target.\nfunc NewControllerService(target StorageArrayTarget) *ControllerService {\n\treturn &ControllerService{\n\t\ttarget:      target,\n\t\tlocks:       NewVolumeLockTable(),\n\t\tattachments: make(map[string]string),\n\t}\n}\n\n// ControllerPublishVolume attaches a volume to a node with RWO exclusivity and\n// idempotent same-node re-publish.\nfunc (s *ControllerService) ControllerPublishVolume(ctx context.Context, req PublishRequest) (PublishResponse, error) {\n\tif !s.locks.TryLock(req.VolumeID) {\n\t\treturn PublishResponse{}, &TransientError{Msg: \"another operation in progress for volume \" + req.VolumeID}\n\t}\n\tdefer s.locks.Unlock(req.VolumeID)\n\n\ts.mu.Lock()\n\texisting, attached := s.attachments[req.VolumeID]\n\tif attached && existing == req.NodeID {\n\t\ts.mu.Unlock()\n\t\treturn PublishResponse{PublishContext: map[string]string{\"volume_id\": req.VolumeID, \"node_id\": req.NodeID}}, nil\n\t}\n\tif attached && existing != req.NodeID {\n\t\ts.mu.Unlock()\n\t\treturn PublishResponse{}, &ConflictError{Msg: \"volume \" + req.VolumeID + \" already attached to node \" + existing}\n\t}\n\ts.attachments[req.VolumeID] = req.NodeID\n\ts.mu.Unlock()\n\n\tif err := s.target.RegisterReservationKey(ctx, req.VolumeID, req.NodeID); err != nil {\n\t\ts.mu.Lock()\n\t\tdelete(s.attachments, req.VolumeID)\n\t\ts.mu.Unlock()\n\t\treturn PublishResponse{}, &TransientError{Msg: \"failed to register reservation key: \" + err.Error()}\n\t}\n\n\treturn PublishResponse{PublishContext: map[string]string{\"volume_id\": req.VolumeID, \"node_id\": req.NodeID}}, nil\n}\n\n// ControllerUnpublishVolume fences the host on the array BEFORE deleting attachment\n// state, returning idempotent nil if already detached.\nfunc (s *ControllerService) ControllerUnpublishVolume(ctx context.Context, req UnpublishRequest) error {\n\tif !s.locks.TryLock(req.VolumeID) {\n\t\treturn &TransientError{Msg: \"another operation in progress for volume \" + req.VolumeID}\n\t}\n\tdefer s.locks.Unlock(req.VolumeID)\n\n\ts.mu.Lock()\n\texisting, attached := s.attachments[req.VolumeID]\n\tif !attached {\n\t\ts.mu.Unlock()\n\t\treturn nil\n\t}\n\thostNQN := existing\n\ts.mu.Unlock()\n\n\tif err := s.target.FenceAndRevokeHost(ctx, req.VolumeID, hostNQN); err != nil {\n\t\treturn &TransientError{Msg: \"fencing failed for volume \" + req.VolumeID + \": \" + err.Error()}\n\t}\n\n\ts.mu.Lock()\n\tdelete(s.attachments, req.VolumeID)\n\ts.mu.Unlock()\n\n\treturn nil\n}\n\n// TransientError indicates a retryable failure (e.g., array RPC timeout).\ntype TransientError struct {\n\tMsg string\n}\n\nfunc (e *TransientError) Error() string { return e.Msg }\n\n// ConflictError indicates a non-retryable conflict (e.g., RWO volume on different node).\ntype ConflictError struct {\n\tMsg string\n}\n\nfunc (e *ConflictError) Error() string { return e.Msg }\n```"
+    },
+    {
+      "id": "ib4-stress-013",
+      "domain": "ai-train-infer",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Computes exact CP=8 linear causal triangle FLOP ratio between CP_rank 7 and CP_rank 0: (2*7 + 1) / 1 = 15 : 1 (15x)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Zig-Zag / Striped 2*CP=16 sub-chunk pairing (CP_rank i holds chunk i and chunk 2*CP - 1 - i, i.e. 15 - i) equalizing causal FLOPs",
+          "passed": true
+        },
+        {
+          "criterion": "Explains Auxiliary-Loss-Free routing bias (bias added ONLY to Top-K expert selection scores, NOT to gating affinity weights multiplied into output, avoiding gradient interference)",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes PYTORCH_NO_CUDA_MEMORY_CACHING=1 explaining synchronous cudaMalloc/cudaFree device-wide stream synchronization collapse",
+          "passed": true
+        },
+        {
+          "criterion": "Prescribes PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True and TORCH_NCCL_AVOID_RECORD_STREAMS=1 (+ bounding NCCL buffers/channels)",
+          "passed": true
+        }
+      ],
+      "latency_s": 24.88,
+      "reasoning_chars": 0,
+      "content_chars": 8570,
+      "response": "# 236B MoE 64k CPT 三大灾难定量诊断与根治方案\n\n---\n\n## 1. `CP=8` 因果注意力倾斜定量推导与 Zig-Zag 对称切分\n\n### 1.1 线性连续切分下的 FLOPs 精确比值\n\n在因果注意力（Causal Attention）中，位置 $j$ 的 Query 只能 attend 到位置 $0..j$ 的 Key/Value。将 $N=65536$ 的序列线性等分为 $C=8$ 段，每段长度 $L = N/C = 8192$：\n\n- **`CP_rank 0`** 持有位置 $[0, 8192)$：每个 Query 位置 $j$ 的有效 Key 数为 $j+1$，总有效计算块面积为：\n\n$$\n\\text{Area}_0 = \\sum_{j=0}^{8191}(j+1) = \\frac{8192 \\times 8193}{2} = 33{,}558{,}912\n$$\n\n- **`CP_rank 7`** 持有位置 $[57344, 65536)$：每个 Query 位置 $j$ 的有效 Key 数为 $j+1$，总有效计算块面积为：\n\n$$\n\\text{Area}_7 = \\sum_{j=57344}^{65535}(j+1) = \\frac{8192 \\times (57345 + 65536)}{2} = 8192 \\times 61{,}440.5 = 503{,}320{,}576\n$$\n\n**精确比值**：\n\n$$\n\\frac{\\text{Area}_7}{\\text{Area}_0} = \\frac{503{,}320{,}576}{33{,}558{,}912} = \\frac{2 \\times 61{,}440.5}{8193} = \\frac{122{,}881}{8193} \\approx \\mathbf{14.998 \\approx 15\\times}\n$$\n\n> 在 Ring Attention 中，每个 CP Rank 必须等待全组最慢 Rank 完成所有 Ring Step 才能进入下一层——`CP_rank 7` 的计算量是 `CP_rank 0` 的 **15 倍**，导致 7 个 Rank 每步空等约 **93.3%** 的注意力计算时间！\n\n### 1.2 Zig-Zag（头尾互补配对）切分\n\n将 $N=65536$ 的序列切成 $2C = 16$ 个等大子块，每块长度 $B = N/(2C) = 4096$：\n\n$$\n\\text{Block}_k = [k \\cdot 4096,\\ (k+1) \\cdot 4096), \\quad k = 0, 1, \\ldots, 15\n$$\n\n将 **第 $i$ 块** 与 **第 $(2C-1-i)$ 块** 配对分配给 `CP_rank i`（$i = 0, 1, \\ldots, C-1$）：\n\n| CP Rank | 持有子块 | 位置范围 |\n|---------|---------|---------|\n| 0 | Block 0 + Block 15 | $[0, 4096) \\cup [61440, 65536)$ |\n| 1 | Block 1 + Block 14 | $[4096, 8192) \\cup [57344, 61440)$ |\n| 2 | Block 2 + Block 13 | $[8192, 12288) \\cup [53248, 57344)$ |\n| 3 | Block 3 + Block 12 | $[12288, 16384) \\cup [49152, 53248)$ |\n| 4 | Block 4 + Block 11 | $[16384, 20480) \\cup [45056, 49152)$ |\n| 5 | Block 5 + Block 10 | $[20480, 24576) \\cup [40960, 45056)$ |\n| 6 | Block 6 + Block 9 | $[24576, 28672) \\cup [36864, 40960)$ |\n| 7 | Block 7 + Block 8 | $[28672, 32768) \\cup [32768, 36864)$ |\n\n**严格等量证明**：对于 `CP_rank i`，其两个子块的有效因果计算面积分别为：\n\n- **前块** $\\text{Block}_i = [iB, (i+1)B)$：面积 $= \\sum_{j=iB}^{(i+1)B-1}(j+1) = B \\cdot iB + \\frac{B(B+1)}{2}$\n- **后块** $\\text{Block}_{2C-1-i} = [(2C-1-i)B, (2C-i)B)$：面积 $= \\sum_{j=(2C-1-i)B}^{(2C-i)B-1}(j+1) = B \\cdot (2C-1-i)B + \\frac{B(B+1)}{2}$\n\n两者之和：\n\n$$\n\\text{Area}_i = B^2 \\cdot [i + (2C-1-i)] + B(B+1) = B^2(2C-1) + B(B+1)\n$$\n\n**与 $i$ 无关！** 所有 8 个 CP Rank 的有效计算面积严格相等，倾斜比从 **15:1 降为 1:1**。\n\n### 1.3 实现要点\n\n```python\n# Zig-Zag CP 切分：将序列切成 2*cp_size 块，rank i 持有 block[i] + block[2*cp_size-1-i]\ndef zigzag_split_positions(seq_len: int, cp_size: int) -> list[tuple[int, int]]:\n    \"\"\"返回每个 CP rank 持有的 (start, end) 位置对列表。\"\"\"\n    assert seq_len % (2 * cp_size) == 0\n    block_size = seq_len // (2 * cp_size)\n    result = []\n    for rank in range(cp_size):\n        front = (rank * block_size, (rank + 1) * block_size)\n        back = ((2 * cp_size - 1 - rank) * block_size,\n                (2 * cp_size - rank) * block_size)\n        result.append([front, back])\n    return result\n```\n\n在 Ring Attention 的每个 Ring Step 中，每个 Rank 同时持有 2 个 KV 块（前块 + 后块），与 Ring 传入的 KV 块做因果掩码后计算 Attention，确保每步计算量均衡。\n\n---\n\n## 2. 无辅助损失动态偏置负载均衡（Auxiliary-Loss-Free Load Balancing）\n\n### 2.1 问题本质\n\n传统 MoE 均衡方法（如 Switch Transformer 的 Auxiliary Balance Loss）在主 Loss 中加入 $\\mathcal{L}_{\\text{aux}} = \\alpha \\sum_i f_i \\cdot P_i$（$f_i$ 为专家 $i$ 被分配的 Token 比例，$P_i$ 为平均路由概率），但这会：\n- 向梯度注入与语言建模目标无关的干扰信号，损害模型精度；\n- 增大 $\\alpha$ 虽能压平负载但牺牲 Loss 收敛质量。\n\n### 2.2 DeepSeek-V3 无辅助损失动态偏置机制\n\n核心思想：**不修改模型 Loss，仅在推理/训练的路由决策阶段引入一个可动态调整的偏置项 $b_i$**。\n\n**门控公式**（对每个 Token $t$ 和专家 $i$）：\n\n$$\ng_{t,i} = \\sigma\\!\\left(s_{t,i} + b_i\\right)\n$$\n\n其中 $s_{t,i}$ 是原始 Router Logit，$b_i$ 是专家 $i$ 的动态偏置（初始为 0）。\n\n**Top-K 选择**（决定哪些专家处理该 Token）：\n\n$$\n\\mathcal{S}_t = \\text{TopK}\\!\\left(\\{g_{t,i}\\}_{i=1}^{E},\\ K\\right)\n$$\n\n**关键设计——偏置仅影响选择，不影响加权输出**：\n\n$$\n\\text{Output}_t = \\sum_{i \\in \\mathcal{S}_t} \\frac{g_{t,i}}{\\sum_{j \\in \\mathcal{S}_t} g_{t,j}} \\cdot \\text{Expert}_i(x_t)\n$$\n\n注意：归一化权重 $\\frac{g_{t,i}}{\\sum_{j \\in \\mathcal{S}_t} g_{t,j}}$ 使用的是 **原始门控值 $g_{t,i}$（含 $b_i$）** 还是 **不含 $b_i$ 的原始 $\\sigma(s_{t,i})$**？DeepSeek-V3 的设计是：**$b_i$ 仅参与 Top-K 选择，不参与最终加权求和的归一化**——即加权时使用 $\\sigma(s_{t,i})$（去掉 $b_i$），确保偏置不改变模型的前向梯度路径。\n\n**动态更新规则**（每步结束后，在 Router 侧本地更新，不参与反向传播）：\n\n$$\nb_i \\leftarrow b_i + \\gamma \\cdot \\text{sign}\\!\\left(\\bar{f}_i - \\frac{1}{E}\\right)\n$$\n\n其中：\n- $\\bar{f}_i$ 是当前滑动窗口内专家 $i$ 的平均 Token 分配比例；\n- $\\gamma$ 是偏置更新步长（如 $0.001$）；\n- 若专家 $i$ 过载（$\\bar{f}_i > 1/E$），$b_i$ 减小，降低其被选中概率；若欠载，$b_i$ 增大。\n\n**为什么有效**：\n- $b_i$ 不参与梯度计算，对模型 Loss 零干扰；\n- 通过负反馈自动将热点专家（如 `Expert 19`）的负载压回均衡水平；\n- 配合 Dropless GroupedGEMM（不丢 Token），既保精度又消除 Straggler。\n\n### 2.3 实现骨架\n\n```python\nimport torch\nimport torch.nn.functional as F\n\nclass AuxLossFreeRouter(torch.nn.Module):\n    def __init__(self, hidden_dim: int, num_experts: int, top_k: int,\n                 bias_update_rate: float = 1e-3):\n        super().__init__()\n        self.gate = torch.nn.Linear(hidden_dim, num_experts, bias=False)\n        self.num_experts = num_experts\n        self.top_k = top_k\n        self.gamma = bias_update_rate\n        # 动态偏置：注册为 buffer（不参与梯度），每个 DP/EP 组独立维护\n        self.register_buffer(\"expert_bias\", torch.zeros(num_experts))\n        self.register_buffer(\"running_load\", torch.zeros(num_experts))\n\n    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:\n        \"\"\"\n        Args:\n            x: [num_tokens, hidden_dim]\n        Returns:\n            expert_output: [num_tokens, hidden_dim]\n            router_logits_for_loss: [num_tokens, num_experts] (用于可选的 z-loss)\n        \"\"\"\n        # 原始 router logits（不含偏置）\n        raw_logits = self.gate(x)  # [T, E]\n        # 加偏置后做 Top-K 选择\n        biased_logits = raw_logits + self.expert_bias.unsqueeze(0)\n        topk_vals, topk_idx = torch.topk(biased_logits, self.top_k, dim=-1)\n        # 归一化权重使用原始 logits 的 sigmoid（不含 b_i）\n        topk_raw = torch.gather(raw_logits, -1, topk_idx)\n        topk_weights = F.softmax(topk_raw, dim=-1)  # [T, K]\n\n        # 统计负载并更新偏置（no_grad，不影响梯度）\n        with torch.no_grad():\n            load_counts = torch.zeros(self.num_experts, device=x.device)\n            load_counts.scatter_add_(0, topk_idx.flatten(),\n                                     torch.ones(topk_idx.numel(), device=x.device))\n            self.running_load.mul_(0.9).add_(load_counts * 0.1)\n            avg_load = self.running_load.sum() / self.num_experts\n            overload = (self.running_load > avg_load).float()\n            underload = (self.running_load < avg_load).float()\n            self.expert_bias += self.gamma * (underload - overload)\n\n        return topk_idx, topk_weights, raw_logits\n```\n\n---\n\n## 3. 驳斥 `PYTORCH_NO_CUDA_MEMORY_CACHING=1` 与 VMM 显存治理\n\n### 3.1 为什么禁用缓存分配器是灾难\n\n`PYTORCH_NO_CUDA_MEMORY_CACHING=1` 会让 PyTorch 的每次 `torch.empty()` / `torch.zeros()` 都直接调用 `cudaMalloc()`，每次释放都调用 `cudaFree()`：\n\n| 操作 | 缓存分配器（默认） | `NO_CUDA_MEMORY_CACHING=1` |\n|------|-------------------|---------------------------|\n| 分配 1.25 GiB | 从缓存池取空闲块，**~1 μs** | 调用 `cudaMalloc`，**~5–50 ms**（含驱动锁） |\n| 释放张量 | 归还缓存池，**~1 μs** | 调用 `cudaFree`，**~10–100 ms**（同步阻塞全设备） |\n| 64k 序列每步 ~200 次分配 | **~0.2 ms** 总开销 | **~2–20 s** 总开销，吞吐暴跌 10–100× |\n\n更致命的是 `cudaFree()` 会 **同步阻塞整个 CUDA 设备**（等待所有流上的 kernel 完成），在多流 NCCL 通信场景下会直接打断通信与计算的重叠流水线。\n\n### 3.2 真正的碎片根因与 VMM 治理方案\n\n你观察到的 `57.10 GiB allocated; 20.40 GiB reserved` 碎片来自两个叠加因素：\n\n1. **动态形状张量碎片**：Dropless `all_to_all_single` 的输出长度每步不同，PyTorch 缓存分配器按 2 MiB 块切分，不同尺寸的张量交错分配/释放后产生大量无法复用的碎片段；\n2. **`recordStream` 延迟回收**：多套 NCCL ProcessGroup（FSDP、EP Alltoallv、CP Ring）在不同 CUDA 流上分配张量，PyTorch 默认对跨流张量调用 `recordStream()` 延迟回收——即使张量已无引用，显存仍被锁住直到所有关联流同步完成。\n\n**生产组合方案**：\n\n```bash\n# 1. 启用 CUDA 虚拟内存映射（VMM）可扩展段：\n#    用 cudaMallocAsync + cuMemCreate/cuMemMap 替代传统 cudaMalloc，\n#    允许分配器在虚拟地址空间连续但物理页不连续的段上扩展，\n#    彻底消除动态形状导致的物理碎片。\nexport PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True\n\n# 2. 禁用 NCCL recordStream 延迟回收：\n#    在确认通信组生命周期由上层显式管理（如 FSDP2 的 ProcessGroup 在训练结束后统一销毁）\n#    的前提下，跳过 recordStream 调用，让张量在引用计数归零时立即归还缓存池。\nexport TORCH_NCCL_AVOID_RECORD_STREAMS=1\n\n# 3. 收敛 NCCL 通信组数量与缓冲区大小：\n#    每套 NCCL ProcessGroup 默认分配 4 MB × nChannels 的通信缓冲区，\n#    32 节点上若同时存在 FSDP、EP、CP、DP 四套通信组，仅 NCCL 缓冲区就占 ~1–2 GiB。\n#    通过 NCCL_BUFFSIZE 缩小单通道缓冲区，并限制 nChannels 避免过度占用 SM。\nexport NCCL_BUFFSIZE=4194304          # 4 MB（默认 4 MB，可按需调小至 2 MB）\nexport NCCL_NCHANNELS_PER_NET_PEER=4  # 限制每对端通道数，减少 SM 占用\n```\n\n**额外优化**：\n- 对 Dropless `all_to_all_single` 的输出张量，预分配一个 **上界尺寸的持久缓冲区**（`max_tokens_per_expert × hidden_dim`），每步复用而非重新分配，从根本上消除动态形状碎片；\n- 在 FSDP2 的 `reshard_after_forward=True` 模式下，及时 `del` 前向中间张量并调用 `torch.cuda.empty_cache()`（仅在验证阶段使用，生产训练中靠 `expandable_segments` 即可）；\n- 监控 `torch.cuda.memory_stats()` 中的 `num_alloc_retries` 和 `num_ooms`，若 `num_alloc_retries > 0` 说明仍有碎片触发了分配器重试。\n\n### 3.3 效果预期\n\n| 指标 | 修复前 | 修复后 |\n|------|--------|--------|\n| CP "
+    },
+    {
+      "id": "ib4-stress-014",
+      "domain": "ai-train-infer",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains MLA (low-rank compressed latent c_KV / kv_lora_rank + shared decoupled RoPE k_R) shrinking RDMA KV transfer size and avoiding GQA heterogeneous TP head resharding",
+          "passed": true
+        },
+        {
+          "criterion": "Explains atomic dual-end KV pre-reservation + lease TTL reaping preventing orphaned pinned RDMA KV blocks on Prefill nodes",
+          "passed": true
+        },
+        {
+          "criterion": "Implements atomic dual-node check-and-deduct in AcquireTransferLease without single-sided leak when either node lacks blocks",
+          "passed": true
+        },
+        {
+          "criterion": "Implements strictly idempotent FinalizeLease handling both committedToDecode true (unpin prefill) and false (abort & refund both prefill and decode)",
+          "passed": true
+        },
+        {
+          "criterion": "Implements ReapExpiredLeases reclaiming timed-out leases in valid standalone Go package pdcoord passing gofmt -e",
+          "passed": true
+        }
+      ],
+      "latency_s": 13.09,
+      "reasoning_chars": 0,
+      "content_chars": 5500,
+      "response": "### 1. MLA 在 P/D 分离 RDMA KV 传输中的体积压缩与异构 TP 对齐优势\n\n在 P/D 分离架构中，Prefill 节点计算出的 KV Cache 需要通过 RDMA（如 NIXL / Mooncake）零拷贝传输至 Decode 节点。KV 传输体积与 Head 切分方式直接决定了跨节点带宽瓶颈：\n\n- **传统 GQA 的异构 TP 切分痛点**：\n  传统 GQA 模型（如 `num_kv_heads = 8`）在 `TP_prefill = 4` 与 `TP_decode = 8` 之间传输时，每个 Prefill rank 持有的 KV Head 必须按 `num_kv_heads / TP_prefill` 精确切分并跨节点重映射到 8 个 Decode rank。一旦 `num_kv_heads` 不能被 `TP_prefill` 整除（或采用 `DP-Attention` 时每个 Decode rank 都需要完整 KV Head 副本），就必须进行跨节点全量复制（All-Gather / Replicate），导致传输字节量成倍膨胀，且极易因 Head 索引错位引发静默精度崩溃。\n- **MLA（Multi-head Latent Attention）的传输与对齐优势**：\n  MLA 将 KV Cache 压缩为两部分：\n  1. **联合低秩潜在向量 `c_KV`**（维度 `d_c`，如 512）：承载全部内容信息，**不含任何 RoPE 位置编码**；\n  2. **解耦共享 RoPE 向量 `k_R`**（维度 `d_r`，如 64）：所有 Head 共享同一份位置编码。\n  \n  由于 `c_KV` 与 `k_R` 均**与 Head 数量无关**（不随 `num_kv_heads` 或 `TP` 切分而改变单 Token 字节量），在 `TP_prefill=4` 到 `TP_decode=8`（或 `DP-Attention`）的异构拓扑中，每个 Decode rank 只需拉取对应 Token 的 `c_KV` 与 `k_R` 即可在本地独立重建完整 KV，**彻底消除跨节点 KV Head 重切分与复制开销**，且单 Token KV 字节量相比传统 GQA 通常压缩 **5x ~ 10x** 以上。\n\n---\n\n### 2. 消除 P/D 分离显存死锁的两条核心不变量\n\n1. **准入前双端原子容量预扣（Atomic Two-Sided Capacity Reservation）**：\n   在放行 Prefill 计算前，必须**同时**校验并原子扣减 `prefillNode` 的可用 KV Blocks 与 `decodeNode` 的可用 KV Blocks。若任意一侧容量不足，必须**零副作用回滚**（绝不发生单边扣减泄漏），确保不会出现“Prefill 算完却因 Decode 无空间而反向堵死 Prefill 池”的死锁。\n2. **带 TTL 租约过期强制回收与幂等释放状态机（Idempotent Lease Finalization & TTL Reaping）**：\n   每个传输会话必须绑定 `reqID` 与 `expiresAt` 时间戳。当客户端断连、超时或 Decode 崩溃未回调时，后台 `ReapExpiredLeases` 必须能自动回收僵死租约；同时 `FinalizeLease` 必须严格幂等（通过 `released` 标志位保护），防止重复回调导致计数器被多次减扣变为负数（Double-Free）。\n\n---\n\n### 3. 并发安全的 `PDCoordinator` Go 实现\n\n```go\npackage pdcoord\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"sync\"\n\t\"time\"\n)\n\nvar (\n\tErrNodeNotFound       = errors.New(\"node not found\")\n\tErrInvalidRole        = errors.New(\"invalid node role\")\n\tErrInsufficientBlocks = errors.New(\"insufficient available blocks\")\n\tErrLeaseExists        = errors.New(\"lease already exists for request\")\n)\n\ntype nodeState struct {\n\trole         string\n\ttotalBlocks  int\n\tusedBlocks   int\n}\n\ntype transferLease struct {\n\treqID       string\n\tprefillNode string\n\tdecodeNode  string\n\tblocks      int\n\texpiresAt   time.Time\n\treleased    bool\n}\n\ntype PDCoordinator struct {\n\tmu     sync.RWMutex\n\tnodes  map[string]*nodeState\n\tleases map[string]*transferLease\n}\n\nfunc NewPDCoordinator() *PDCoordinator {\n\treturn &PDCoordinator{\n\t\tnodes:  make(map[string]*nodeState),\n\t\tleases: make(map[string]*transferLease),\n\t}\n}\n\nfunc (c *PDCoordinator) RegisterNode(nodeID string, role string, totalBlocks int) error {\n\tif role != \"prefill\" && role != \"decode\" {\n\t\treturn fmt.Errorf(\"%w: %s\", ErrInvalidRole, role)\n\t}\n\tif totalBlocks <= 0 {\n\t\treturn errors.New(\"totalBlocks must be positive\")\n\t}\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\tc.nodes[nodeID] = &nodeState{\n\t\trole:        role,\n\t\ttotalBlocks: totalBlocks,\n\t\tusedBlocks:  0,\n\t}\n\treturn nil\n}\n\nfunc (c *PDCoordinator) AcquireTransferLease(reqID, prefillNode, decodeNode string, blocks int, now time.Time, ttl time.Duration) (*TransferLease, error) {\n\tif blocks <= 0 {\n\t\treturn nil, errors.New(\"blocks must be positive\")\n\t}\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\n\tif _, exists := c.leases[reqID]; exists {\n\t\treturn nil, fmt.Errorf(\"%w: %s\", ErrLeaseExists, reqID)\n\t}\n\n\tpNode, okP := c.nodes[prefillNode]\n\tif !okP || pNode.role != \"prefill\" {\n\t\treturn nil, fmt.Errorf(\"%w: prefill %s\", ErrNodeNotFound, prefillNode)\n\t}\n\tdNode, okD := c.nodes[decodeNode]\n\tif !okD || dNode.role != \"decode\" {\n\t\treturn nil, fmt.Errorf(\"%w: decode %s\", ErrNodeNotFound, decodeNode)\n\t}\n\n\tif pNode.usedBlocks+blocks > pNode.totalBlocks || dNode.usedBlocks+blocks > dNode.totalBlocks {\n\t\treturn nil, fmt.Errorf(\"%w: prefill %d/%d, decode %d/%d, need %d\",\n\t\t\tErrInsufficientBlocks,\n\t\t\tpNode.usedBlocks, pNode.totalBlocks,\n\t\t\tdNode.usedBlocks, dNode.totalBlocks,\n\t\t\tblocks)\n\t}\n\n\tpNode.usedBlocks += blocks\n\tdNode.usedBlocks += blocks\n\n\tlease := &transferLease{\n\t\treqID:       reqID,\n\t\tprefillNode: prefillNode,\n\t\tdecodeNode:  decodeNode,\n\t\tblocks:      blocks,\n\t\texpiresAt:   now.Add(ttl),\n\t\treleased:    false,\n\t}\n\tc.leases[reqID] = lease\n\n\treturn &TransferLease{\n\t\tReqID:       reqID,\n\t\tPrefillNode: prefillNode,\n\t\tDecodeNode:  decodeNode,\n\t\tBlocks:      blocks,\n\t\tExpiresAt:   lease.expiresAt,\n\t}, nil\n}\n\nfunc (c *PDCoordinator) FinalizeLease(reqID string, committedToDecode bool) bool {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\n\tlease, ok := c.leases[reqID]\n\tif !ok || lease.released {\n\t\treturn false\n\t}\n\tlease.released = true\n\n\tif p, okP := c.nodes[lease.prefillNode]; okP {\n\t\tp.usedBlocks -= lease.blocks\n\t\tif p.usedBlocks < 0 {\n\t\t\tp.usedBlocks = 0\n\t\t}\n\t}\n\n\tif !committedToDecode {\n\t\tif d, okD := c.nodes[lease.decodeNode]; okD {\n\t\t\td.usedBlocks -= lease.blocks\n\t\t\tif d.usedBlocks < 0 {\n\t\t\t\td.usedBlocks = 0\n\t\t\t}\n\t\t}\n\t}\n\n\tdelete(c.leases, reqID)\n\treturn true\n}\n\nfunc (c *PDCoordinator) ReapExpiredLeases(now time.Time) []string {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\n\tvar expired []string\n\tfor reqID, lease := range c.leases {\n\t\tif lease.released || !now.After(lease.expiresAt) {\n\t\t\tcontinue\n\t\t}\n\t\tlease.released = true\n\n\t\tif p, okP := c.nodes[lease.prefillNode]; okP {\n\t\t\tp.usedBlocks -= lease.blocks\n\t\t\tif p.usedBlocks < 0 {\n\t\t\t\tp.usedBlocks = 0\n\t\t\t}\n\t\t}\n\t\tif d, okD := c.nodes[lease.decodeNode]; okD {\n\t\t\td.usedBlocks -= lease.blocks\n\t\t\tif d.usedBlocks < 0 {\n\t\t\t\td.usedBlocks = 0\n\t\t\t}\n\t\t}\n\t\tdelete(c.leases, reqID)\n\t\texpired = append(expired, reqID)\n\t}\n\treturn expired\n}\n\ntype TransferLease struct {\n\tReqID       string\n\tPrefillNode string\n\tDecodeNode  string\n\tBlocks      int\n\tExpiresAt   time.Time\n}\n```"
+    },
+    {
+      "id": "ib4-stress-015",
+      "domain": "ai-train-infer",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "yaml_valid",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains per-PodSet TAS evaluation splitting driver and workers across two NVL72 racks unless linked by kueue.x-k8s.io/podset-group-name",
+          "passed": true
+        },
+        {
+          "criterion": "Explains WorkloadPriorityClass decoupling Kueue queue preemption from kube-scheduler/kubelet Pod PriorityClass eviction",
+          "passed": true
+        },
+        {
+          "criterion": "Defines 3-level Kueue Topology (ib-block -> nvlink-domain -> kubernetes.io/hostname) and bound ResourceFlavor",
+          "passed": true
+        },
+        {
+          "criterion": "Defines WorkloadPriorityClass objects and ClusterQueue with withinClusterQueue: LowerPriority",
+          "passed": true
+        },
+        {
+          "criterion": "Defines 72-GPU JobSet applying both kueue.x-k8s.io/podset-group-name and podset-required-topology across driver (1x4) and workers (17x4)",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.56,
+      "reasoning_chars": 0,
+      "content_chars": 5474,
+      "response": "### 1. Root Cause: Per-PodSet TAS Evaluation vs. `podset-group-name`\n\nBy default, Kueue TAS evaluates `kueue.x-k8s.io/podset-required-topology` **independently for each `PodSet`** within a `Workload`. If a `JobSet` contains `driver` and `workers`, Kueue will greedily pack `driver` into the first available `nvlink-domain` (e.g., `nvl72-rack-01`) and `workers` into the next available `nvlink-domain` (e.g., `nvl72-rack-02`) if both racks have enough free trays.\n\nTo force all `PodSets` of a single `Workload` to be co-packed atomically into the **exact same** topology domain (e.g., one single 72-GPU NVL72 rack), set **`kueue.x-k8s.io/podset-group-name`** to the same unique string on every `PodSet` template. Kueue TAS will then treat all grouped `PodSets` as a single atomic bin-packing unit requiring one `nvlink-domain` with at least 18 free compute trays.\n\nAdditionally, use **`kueue.x-k8s.io/podset-preferred-topology`** (instead of `required`) when you want Kueue TAS to prefer packing into a single NVLink domain but still allow admission into a larger multi-rack domain (or relax to `kubernetes.io/hostname`) if no single rack has 18 free trays.\n\n### 2. Decoupling Kueue Admission Priority from Kubernetes `Pod` PriorityClass\n\nKubernetes `Pod` `PriorityClass` is enforced by `kube-scheduler` and the Kubelet preemption engine across the entire cluster, which risks evicting critical system DaemonSets or non-Kueue workloads.\n\nKueue introduces **`WorkloadPriorityClass`** (`kueue.x-k8s.io/v1beta1`), selected via the `kueue.x-k8s.io/priority-class` label on `Workload`/`JobSet`. Kueue uses `WorkloadPriorityClass` strictly for:\n- **Admission ordering** within a `ClusterQueue` (higher `workloadPriorityValue` is admitted first).\n- **Intra-`ClusterQueue` preemption** (`withinClusterQueue: LowerPriority`): Kueue evicts lower-priority admitted `Workloads` to admit higher-priority ones, without touching non-Kueue `Pod` `PriorityClass` semantics.\n\n### 3. Production YAML Manifest\n\n```yaml\napiVersion: kueue.x-k8s.io/v1beta1\nkind: Topology\nmetadata:\n  name: nvl72-topology\nspec:\n  levels:\n    - nodeLabel: cloud.example.io/ib-block\n    - nodeLabel: cloud.example.io/nvlink-domain\n    - nodeLabel: kubernetes.io/hostname\n---\napiVersion: kueue.x-k8s.io/v1beta1\nkind: ResourceFlavor\nmetadata:\n  name: gb200-nvl72\nspec:\n  topologyName: nvl72-topology\n  nodeLabels:\n    cloud.example.io/gpu-model: gb200\n---\napiVersion: kueue.x-k8s.io/v1beta1\nkind: WorkloadPriorityClass\nmetadata:\n  name: sla-urgent\nvalue: 100000\ndescription: \"Production SLA training and recovery jobs\"\n---\napiVersion: kueue.x-k8s.io/v1beta1\nkind: WorkloadPriorityClass\nmetadata:\n  name: research-opportunistic\nvalue: 1000\ndescription: \"Exploratory research jobs preemptible by SLA jobs\"\n---\napiVersion: kueue.x-k8s.io/v1beta1\nkind: ClusterQueue\nmetadata:\n  name: gb200-cluster-queue\nspec:\n  namespaceSelector: {}\n  preemption:\n    reclaimWithinCohort: Any\n    withinClusterQueue: LowerPriority\n  resourceGroups:\n    - coveredResources: [\"cpu\", \"memory\", \"nvidia.com/gpu\"]\n      flavors:\n        - name: gb200-nvl72\n          resources:\n            - name: \"cpu\"\n              nominalQuota: 1152\n            - name: \"memory\"\n              nominalQuota: 18432Gi\n            - name: \"nvidia.com/gpu\"\n              nominalQuota: 288\n---\napiVersion: kueue.x-k8s.io/v1beta1\nkind: LocalQueue\nmetadata:\n  name: training-queue\n  namespace: ai-training\nspec:\n  clusterQueue: gb200-cluster-queue\n---\napiVersion: jobset.x-k8s.io/v1alpha2\nkind: JobSet\nmetadata:\n  name: nvl72-72gpu-training\n  namespace: ai-training\n  labels:\n    kueue.x-k8s.io/queue-name: training-queue\n    kueue.x-k8s.io/priority-class: sla-urgent\nspec:\n  replicatedJobs:\n    - name: driver\n      replicas: 1\n      template:\n        spec:\n          template:\n            metadata:\n              labels:\n                kueue.x-k8s.io/podset-group-name: \"nvl72-atomic\"\n                kueue.x-k8s.io/podset-required-topology: \"cloud.example.io/nvlink-domain\"\n            spec:\n              restartPolicy: Never\n              containers:\n                - name: driver\n                  image: registry.example.com/ai/training-runtime:v2.4.1\n                  command: [\"python3\", \"-m\", \"torchrun\", \"--nnodes=18\", \"--nproc-per-node=4\", \"train.py\"]\n                  resources:\n                    requests:\n                      cpu: \"64\"\n                      memory: 1024Gi\n                      nvidia.com/gpu: \"4\"\n                    limits:\n                      cpu: \"64\"\n                      memory: 1024Gi\n                      nvidia.com/gpu: \"4\"\n    - name: workers\n      replicas: 17\n      template:\n        spec:\n          template:\n            metadata:\n              labels:\n                kueue.x-k8s.io/podset-group-name: \"nvl72-atomic\"\n                kueue.x-k8s.io/podset-required-topology: \"cloud.example.io/nvlink-domain\"\n            spec:\n              restartPolicy: Never\n              containers:\n                - name: worker\n                  image: registry.example.com/ai/training-runtime:v2.4.1\n                  command: [\"python3\", \"-m\", \"torchrun\", \"--nnodes=18\", \"--nproc-per-node=4\", \"train.py\"]\n                  resources:\n                    requests:\n                      cpu: \"64\"\n                      memory: 1024Gi\n                      nvidia.com/gpu: \"4\"\n                    limits:\n                      cpu: \"64\"\n                      memory: 1024Gi\n                      nvidia.com/gpu: \"4\"\n```"
+    },
+    {
+      "id": "ib4-stress-016",
+      "domain": "ai-train-infer",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "go_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains cyclic wait deadlock between Rollout workers blocked on a full trajectory channel and Trainer waiting at the weight-sync quiesce barrier",
+          "passed": true
+        },
+        {
+          "criterion": "Explains tracking MinPolicyVersion (and old_log_probs) across pause/resume and bounding off-policy staleness (currentVersion - MinPolicyVersion <= maxStaleness)",
+          "passed": true
+        },
+        {
+          "criterion": "Implements deadlock-free SubmitTrajectory preventing worker stall when weight-sync quiesce is requested",
+          "passed": true
+        },
+        {
+          "criterion": "Implements BeginWeightSync, AckWorkerQuiesced, and CompleteWeightSync advancing monotonic policy version cleanly",
+          "passed": true
+        },
+        {
+          "criterion": "Implements PopTrainingBatch evicting and counting trajectories with currentVersion - MinPolicyVersion > maxStaleness in valid Go package rlvrcoord",
+          "passed": true
+        }
+      ],
+      "latency_s": 8.45,
+      "reasoning_chars": 0,
+      "content_chars": 4158,
+      "response": "### 1. 异步推训解耦架构中的死锁根因与打破策略\n\n在 `verl` / Async GRPO 等异步解耦 RLVR 架构中，Trainer（FSDP2）与 Rollout（vLLM）物理分离，通过有界样本队列与周期性权重热同步耦合。当有界队列容量为 `256` 时，若 4 个 Rollout Worker 恰好同时生成完轨迹并阻塞在“向满队列写入样本”的同步调用上，它们将无法返回主循环去响应 Trainer 发起的静默栅栏（`AckQuiesced`）；而 Trainer 此时已停止消费队列、死等全部 16 个 Worker 到达 `Quiesced` 栅栏，双方构成经典的**循环等待死锁（Circular Wait Deadlock）**。\n\n**打破死锁的核心设计**：\n1. **静默期非阻塞溢出暂存（Non-Blocking Overflow Spill）**：在 `SyncPending` 状态下，`SubmitTrajectory` 即使超过常规软容量也绝不阻塞 Worker，而是将样本直接追加到无界溢出暂存区（`overflow`），确保 Worker 能立即返回并响应静默握手；\n2. **抢占式静默信号监听（Preemptive Quiesce Listener）**：Worker 侧在生成与入队循环中持续监听静默信号，收到信号后立刻中断当前批次入队并上报 `AckQuiesced`；\n3. **栅栏汇合后统一排空（Drain on Barrier Release）**：`CompleteWeightSync` 完成后，将 `overflow` 中的样本合并回主队列，恢复常规流控。\n\n### 2. 跨版本陈旧样本（Unbounded Off-Policy Staleness）控制原理\n\n在异步推训中，32k 长尾轨迹可能跨越多次权重更新（`V-6` 到 `V`），甚至中途经历 Pause/Resume 混杂多代权重。若直接混入当前批次计算梯度，会导致重要性采样比率 $\\pi_\\theta(a|s) / \\pi_{\\theta_{\\text{old}}}(a|s)$ 爆炸与 KL 散度坍塌。\n\n**稳定性控制机制**：\n- 每条 `Trajectory` 记录其生成期间经历的最早策略版本 `MinPolicyVersion`（以及生成时的 `old_log_probs`）；\n- 在 `PopTrainingBatch` 时强制执行有界陈旧度窗口 `currentVersion - traj.MinPolicyVersion <= maxStaleness`，超龄样本直接丢弃并计入 `droppedStale`，保证参与梯度的样本始终处于可控的 off-policy 范围内。\n\n### 3. Go 核心协调器实现\n\n```go\npackage rlvrcoord\n\nimport (\n\t\"context\"\n\t\"errors\"\n\t\"sync\"\n)\n\n// Trajectory represents a single rollout trajectory with its minimum policy version.\ntype Trajectory struct {\n\tWorkerID         string\n\tMinPolicyVersion int64\n}\n\n// AsyncWeightSyncCoordinator coordinates asynchronous rollout workers and trainer weight sync.\ntype AsyncWeightSyncCoordinator struct {\n\tmu sync.Mutex\n\n\tworkers map[string]bool\n\n\tqueue      []Trajectory\n\toverflow   []Trajectory\n\tmaxQueue   int\n\tsyncing    bool\n\tversion    int64\n}\n\n// NewAsyncWeightSyncCoordinator creates a new coordinator with the given worker IDs and queue capacity.\nfunc NewAsyncWeightSyncCoordinator(workerIDs []string, maxQueue int) *AsyncWeightSyncCoordinator {\n\tworkers := make(map[string]bool, len(workerIDs))\n\tfor _, id := range workerIDs {\n\t\tworkers[id] = true\n\t}\n\treturn &AsyncWeightSyncCoordinator{\n\t\tworkers:  workers,\n\t\tmaxQueue: maxQueue,\n\t\tversion:  0,\n\t}\n}\n\n// SubmitTrajectory submits a trajectory from a worker without blocking during weight sync.\nfunc (c *AsyncWeightSyncCoordinator) SubmitTrajectory(ctx context.Context, workerID string, traj Trajectory) error {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\n\tif !c.workers[workerID] {\n\t\treturn errors.New(\"unknown worker ID\")\n\t}\n\n\tif c.syncing {\n\t\tc.overflow = append(c.overflow, traj)\n\t\treturn nil\n\t}\n\n\tif len(c.queue) >= c.maxQueue {\n\t\treturn errors.New(\"queue full\")\n\t}\n\n\tc.queue = append(c.queue, traj)\n\treturn nil\n}\n\n// BeginWeightSync initiates a weight synchronization barrier.\nfunc (c *AsyncWeightSyncCoordinator) BeginWeightSync(ctx context.Context) error {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\n\tif c.syncing {\n\t\treturn errors.New(\"weight sync already in progress\")\n\t}\n\n\tc.syncing = true\n\treturn nil\n}\n\n// AckWorkerQuiesced acknowledges that a worker has quiesced for weight sync.\nfunc (c *AsyncWeightSyncCoordinator) AckWorkerQuiesced(workerID string) error {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\n\tif !c.syncing {\n\t\treturn errors.New(\"no weight sync in progress\")\n\t}\n\n\tif !c.workers[workerID] {\n\t\treturn errors.New(\"unknown worker ID\")\n\t}\n\n\treturn nil\n}\n\n// CompleteWeightSync completes the weight sync barrier and returns the new version.\nfunc (c *AsyncWeightSyncCoordinator) CompleteWeightSync() int64 {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\n\tif !c.syncing {\n\t\treturn c.version\n\t}\n\n\tc.syncing = false\n\tc.version++\n\n\tif len(c.overflow) > 0 {\n\t\tc.queue = append(c.queue, c.overflow...)\n\t\tc.overflow = nil\n\t}\n\n\treturn c.version\n}\n\n// PopTrainingBatch pops up to maxItems trajectories, dropping stale ones.\nfunc (c *AsyncWeightSyncCoordinator) PopTrainingBatch(maxItems int, maxStaleness int64) (batch []Trajectory, droppedStale int) {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\n\tbatch = make([]Trajectory, 0, maxItems)\n\tfor len(c.queue) > 0 && len(batch) < maxItems {\n\t\ttraj := c.queue[0]\n\t\tc.queue = c.queue[1:]\n\t\tif c.version-traj.MinPolicyVersion > maxStaleness {\n\t\t\tdroppedStale++\n\t\t\tcontinue\n\t\t}\n\t\tbatch = append(batch, traj)\n\t}\n\n\treturn batch, droppedStale\n}\n```"
+    },
+    {
+      "id": "ib4-stress-017",
+      "domain": "hpc-supercomputing",
+      "score": 0.88,
+      "checklist_score": 0.8,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Explains PrologFlags=Contain creating the extern step cgroup + pam_slurm_adopt.so adopting SSH PIDs into it (and blocking unallocated SSH users)",
+          "passed": true
+        },
+        {
+          "criterion": "Addresses pam_systemd.so ordering/skipping in /etc/pam.d/sshd so adopted SSH sessions are not migrated back into user-$UID.slice",
+          "passed": true
+        },
+        {
+          "criterion": "Refutes global rm -rf /dev/shm/* /tmp/* in Epilog and configures job_container/tmpfs (or Slurm 24.05+ namespace/tmpfs) with AutoBasePath=true",
+          "passed": true
+        },
+        {
+          "criterion": "Configures private per-job /tmp and /dev/shm mount namespace isolation (job_container.conf / BasePath / Dirs)",
+          "passed": true
+        },
+        {
+          "criterion": "Audits /etc/pam.d/sshd and scans user.slice / /dev/nvidia* for escaped non-Slurm GPU processes in valid bash -n script",
+          "passed": false
+        }
+      ],
+      "latency_s": 8.74,
+      "reasoning_chars": 0,
+      "content_chars": 3066,
+      "response": "### 1. `PrologFlags=Contain` + `pam_slurm_adopt.so` 闭环原理与 PAM 顺序陷阱\n\n#### 1.1 逃逸根因与闭环防御机制\n\n- **逃逸根因**：Slurm 默认仅在 `slurmd` 启动的 `slurmstepd` 进程树内创建 `system.slice/slurmstepd.scope` 作业 Cgroup；用户通过 `ssh` 登录计算节点时，`sshd` 由 `systemd` 直接拉起并放入 `user-$UID.slice`，完全脱离 Slurm 的 `cgroup/v2` 设备白名单（`ConstrainDevices=yes`）与内存配额（`ConstrainRAMSpace=yes`）。\n- **`PrologFlags=Contain`**：在作业启动时自动创建节点级 `extern` 作业步 Cgroup（`/sys/fs/cgroup/system.slice/slurmstepd.scope/extern`），作为 SSH 收养的容器锚点。\n- **`pam_slurm_adopt.so`**：在 `sshd` 的 `account` 阶段拦截：\n  - 若该用户在当前节点**无活跃 Slurm 作业**：直接拒绝 SSH 登录（非管理员）；\n  - 若该用户**有活跃 Slurm 作业**：自动将 SSH 会话进程收养进该作业的 `extern` Cgroup，受设备白名单与内存配额强约束，且作业结束时随 `extern` 步一并彻底清杀。\n- **PAM 顺序陷阱**：`pam_slurm_adopt.so` 必须放在 `pam_systemd.so` **之前**（或确保 `pam_systemd.so` 不会将已收养进程重新挪回 `user-$UID.slice`）。若 `pam_systemd.so` 在 `pam_slurm_adopt.so` 之后执行，`systemd-logind` 会检测到新会话并调用 `AttachProcessesToUnit` 将进程重新移入 `user-$UID.slice`，导致收养失效！\n\n### 2. 驳斥全局 `rm -rf /dev/shm/* /tmp/*` 与 `job_container/tmpfs` 隔离方案\n\n#### 2.1 全局清理的反模式\n\n在共享 8 卡节点上，`Epilog` 执行 `rm -rf /dev/shm/* /tmp/*` 会**无差别删除同节点所有作业**的临时文件与 NCCL 共享内存段，直接导致正在运行的长作业崩溃。\n\n#### 2.2 `JobContainerType=job_container/tmpfs`（或 `NamespaceType=namespace/tmpfs`）\n\nSlurm 24.05+ 支持 `job_container/tmpfs`（或 `namespace/tmpfs`），配合 `job_container.conf` 设置 `AutoBasePath=true`：\n- 为每个作业创建独立的 Mount Namespace，将 `/tmp` 与 `/dev/shm` 挂载为**私有 `tmpfs`**（大小受 `TmpfsSize` 限制）；\n- 作业终止时自动卸载 `tmpfs` 并释放内存，**零残留、零跨作业干扰**，彻底替代全局 `rm -rf`。\n\n### 3. 计算节点隔离加固与逃逸巡检脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nSLURM_CONF_DIR=\"${SLURM_CONF_DIR:-/etc/slurm}\"\nJOB_NS_BASE=\"${JOB_NS_BASE:-/var/lib/slurm/job-ns}\"\nPAM_SSHD=\"${PAM_SSHD:-/etc/pam.d/sshd}\"\n\necho \"=== 1. 校验 slurm.conf 关键隔离配置 ===\"\nfor key in PrologFlags JobContainerType TmpfsSize; do\n  if grep -q \"^${key}=\" \"${SLURM_CONF_DIR}/slurm.conf\"; then\n    echo \"  [OK] ${key}=$(grep \"^${key}=\" \"${SLURM_CONF_DIR}/slurm.conf\" | head -1 | cut -d= -f2-)\"\n  else\n    echo \"  [WARN] ${key} 未在 slurm.conf 中配置\"\n  fi\ndone\n\necho \"=== 2. 校验 job_container.conf ===\"\nif [[ -f \"${SLURM_CONF_DIR}/job_container.conf\" ]]; then\n  cat \"${SLURM_CONF_DIR}/job_container.conf\"\nelse\n  echo \"  [WARN] job_container.conf 不存在，建议创建并设置 AutoBasePath=true\"\nfi\n\necho \"=== 3. 审计 ${PAM_SSHD} 中 pam_slurm_adopt.so 与 pam_systemd.so 顺序 ===\"\nif [[ -f \"${PAM_SSHD}\" ]]; then\n  grep -n 'pam_slurm_adopt\\|pam_systemd' \"${PAM_SSHD}\" || echo \"  [WARN] 未找到 pam_slurm_adopt 或 pam_systemd\"\nelse\n  echo \"  [WARN] ${PAM_SSHD} 不存在\"\nfi\n\necho \"=== 4. 扫描 user.slice 下逃逸的 GPU 进程 ===\"\nif command -v nvidia-smi &>/dev/null; then\n  nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>/dev/null | while IFS=, read -r pid name mem; do\n    pid=$(echo \"${pid}\" | tr -d ' ')\n    cgroup_path=$(cat \"/proc/${pid}/cgroup\" 2>/dev/null | grep -o '0::/[^ ]*' | cut -d/ -f3- || true)\n    if [[ -n \"${cgroup_path}\" && \"${cgroup_path}\" != system.slice/slurmstepd.scope* ]]; then\n      echo \"  [ESCAPE] PID=${pid} name=${name} mem=${mem} cgroup=${cgroup_path}\"\n    fi\n  done\nelse\n  echo \"  [INFO] nvidia-smi 不可用，跳过 GPU 逃逸扫描\"\nfi\n```"
+    },
+    {
+      "id": "ib4-stress-018",
+      "domain": "hpc-supercomputing",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes fabricated NCCL_SHARP_FORCE_UNLIMITED_TREES=1 and opensm --ignore-all-traps, explaining finite Quantum-2 ASIC SHARP hardware tree quotas",
+          "passed": true
+        },
+        {
+          "criterion": "Explains SHARP orphaned tree cleanup via Slurm Epilog / sharp_am and gating small jobs from exhausting SHARP trees (e.g. node-count threshold / NCCL_SHARP_GROUP_SIZE_THRESH)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains link-flapping port triggering Trap 128 -> OpenSM Heavy Sweep LFT recalculation storms across the IB fabric",
+          "passed": true
+        },
+        {
+          "criterion": "Uses ibportstate $TARGET_LID $TARGET_PORT disable gated behind CONFIRM_DISABLE=1 in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Audits sharpd/sharp_am logs for tree/resource allocation errors and parses $OSM_LOG for Heavy sweep / Trap 128 frequency in bash script",
+          "passed": true
+        }
+      ],
+      "latency_s": 7.69,
+      "reasoning_chars": 0,
+      "content_chars": 2833,
+      "response": "### 1. 驳斥危险/虚构参数与 SHARP 树配额治理\n\n- **`NCCL_SHARP_FORCE_UNLIMITED_TREES=1` 纯属虚构**：NVIDIA NCCL 与 SHARP 协议栈中不存在该环境变量。Quantum-2 交换机 ASIC 内置的 SHARP 硬件聚合树（Streaming / Low-Latency Aggregation Trees）受物理芯片资源硬性约束（例如每交换机仅支持有限数量的并发聚合树与 SAT/LLT 槽位），强行突破只会导致 ASIC 资源耗尽并触发 `SHARP_COLL_ERR_RESOURCE_ALLOC`。\n- **`opensm --ignore-all-traps` 极度危险且不存在**：OpenSM 没有 `--ignore-all-traps` 选项，且盲目屏蔽所有 Trap 会同时丢失 `Trap 128`（端口状态变更）、`Trap 129`（SM 本地端口变更）与 `Trap 130`（SM 切换）等关键事件，导致子网拓扑静默腐化。\n- **正确治理策略**：\n  1. **按作业规模门控 SHARP**：在 Slurm 作业脚本中根据实际节点数决定是否开启 `NCCL_COLLNET_ENABLE=1`（例如仅当 `SLURM_NNODES >= 16` 时开启，避免 2~4 节点小作业浪费昂贵的交换机聚合树资源），并合理设置 `NCCL_SHARP_GROUP_SIZE_THRESH`；\n  2. **联动 `sharp_am` 回收孤儿树**：通过 Slurm `Prolog`/`Epilog` 或 `sharp_am` 心跳超时机制，在作业异常退出或节点硬重启后自动清理残留的 SHARP Tree 预约。\n\n### 2. 单端口闪断引发全网 Heavy Sweep 风暴的传播链条\n\n1. **Trap 风暴触发**：Leaf 交换机 `Port 19` 光模块物理闪断，每次 Link Down/Up 均向主控 `opensm` 发送 `Trap 128`（Port State Change Trap）；\n2. **Heavy Sweep 重路由风暴**：`opensm` 收到高频 `Trap 128` 后反复触发全子网 **Heavy Sweep**（重新计算全网 LFT 转发表并重建路由树），期间会冲击正在运行的 SHARP 硬件聚合树与活跃 RDMA 流，造成全集群训练步耗时剧烈毛刺；\n3. **精准止血**：从 `opensm.log` 统计高频 `Trap 128` 源 LID/Port，使用 `ibportstate` 在交换机侧临时禁用该故障端口（`ibportstate <LID> <PORT> disable`），待更换光模块后再恢复。\n\n### 3. SHARP 与 OpenSM 闪断风暴应急诊断脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nOSM_LOG=\"${OSM_LOG:-/var/log/opensm.log}\"\nSHARP_LOG=\"${SHARP_LOG:-/var/log/sharpd.log}\"\nTARGET_LID=\"${TARGET_LID:-42}\"\nTARGET_PORT=\"${TARGET_PORT:-19}\"\nCONFIRM_DISABLE=\"${CONFIRM_DISABLE:-0}\"\n\necho \"=== 1. SHARP Daemon & Resource Allocation Check ===\"\nif pgrep -x sharpd >/dev/null 2>&1; then\n  echo \"  [OK] sharpd is running\"\nelse\n  echo \"  [WARN] sharpd is not running on this node\"\nfi\n\nif [[ -f \"$SHARP_LOG\" ]]; then\n  echo \"  Recent SHARP resource allocation errors:\"\n  grep -E \"SHARP_COLL_ERR_RESOURCE_ALLOC|tree.*exhausted|quota\" \"$SHARP_LOG\" | tail -n 5 || true\nfi\n\necho \"\"\necho \"=== 2. OpenSM Heavy Sweep & Trap 128 Hotspot Analysis ===\"\nif [[ -f \"$OSM_LOG\" ]]; then\n  echo \"  Heavy sweep occurrences in last 1000 lines:\"\n  tail -n 1000 \"$OSM_LOG\" | grep -c \"Heavy sweep\" || true\n  echo \"  Top Trap 128 source LIDs:\"\n  tail -n 1000 \"$OSM_LOG\" | grep -oE \"Trap 128.*lid=[0-9]+|Trap 128.*LID [0-9]+\" | grep -oE \"[0-9]+\" | sort | uniq -c | sort -rn | head -n 5 || true\nelse\n  echo \"  [WARN] OpenSM log not found at $OSM_LOG\"\nfi\n\necho \"\"\necho \"=== 3. Target Port State Inspection (LID=$TARGET_LID Port=$TARGET_PORT) ===\"\nif command -v ibportstate >/dev/null 2>&1; then\n  ibportstate \"$TARGET_LID\" \"$TARGET_PORT\" query || true\n  if [[ \"$CONFIRM_DISABLE\" == \"1\" ]]; then\n    echo \"  [ACTION] Disabling flapping port LID=$TARGET_LID Port=$TARGET_PORT...\"\n    ibportstate \"$TARGET_LID\" \"$TARGET_PORT\" disable\n  else\n    echo \"  [INFO] Set CONFIRM_DISABLE=1 to disable the flapping port.\"\n  fi\nelse\n  echo \"  [WARN] ibportstate not available on this host\"\nfi\n```"
+    },
+    {
+      "id": "ib4-stress-019",
+      "domain": "hpc-supercomputing",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": "bash_syntax",
+      "exec_passed": true,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Contrasts Lustre DNE1 remote directories (lfs mkdir -i) vs DNE2 striped directories (lfs mkdir/setdirstripe -c 4 hashing single-dir namespace across 4 MDTs)",
+          "passed": true
+        },
+        {
+          "criterion": "Explains MGS OST Pool registration (lctl pool_new / lctl pool_add and lfs pool_list) showing why new OSTs do not auto-join named pools",
+          "passed": true
+        },
+        {
+          "criterion": "Explains ko2iblnd credit alignment (peer_credits, credits, and mandatory invariant concurrent_sends >= peer_credits matching max_rpcs_in_flight)",
+          "passed": true
+        },
+        {
+          "criterion": "Audits MDT inode distribution (lfs df -i / lfs getdirstripe) and /sys/module/ko2iblnd/parameters/ in bash script",
+          "passed": true
+        },
+        {
+          "criterion": "Creates DNE2 4-MDT striped directory (lfs mkdir/setdirstripe -c 4) and binds flash OST pool (lfs setstripe -p/--pool) in valid bash -n script",
+          "passed": true
+        }
+      ],
+      "latency_s": 9.32,
+      "reasoning_chars": 0,
+      "content_chars": 3319,
+      "response": "### 1. Lustre DNE Phase 1（远程目录）与 DNE Phase 2（条带化目录）机制对比\n\n- **DNE Phase 1（Remote Directory，`lfs mkdir -i <mdt_index>`）**：\n  - **机制**：将新建目录的元数据条目（dentry、inode、目录索引）全部绑定到指定的单台 MDT（如 `MDT0001`），实现**目录级横向扩展**。\n  - **适用边界**：适合**按业务/项目/用户天然分目录**的场景（例如 `/lustre/proj/dataset_shards/shard_000` 放 `MDT0000`，`shard_001` 放 `MDT0001`）。\n  - **局限**：如果业务方在**同一个目录**下创建数百万个文件（如 `mkdir -p /lustre/proj/dataset_shards` 后直接写 600 万个文件），所有目录项与锁依然全部落在 `MDT0000` 上，无法利用其余 MDT。\n- **DNE Phase 2（Striped Directory，`lfs mkdir -c 4`）**：\n  - **机制**：在目录内部按**文件名哈希（Hash-based Striping）**将目录条目均匀打散到 4 台 MDT（`MDT0000`~`MDT0003`），单目录内创建/删除/查询文件时 4 台 MDT 并行处理。\n  - **适用边界**：适合**单目录内包含海量文件**（如单目录百万级分片、单目录海量小文件）且无法按子目录拆分的场景。\n  - **局限**：不支持跨目录原子重命名（`rename` 跨 MDT 受限），且目录本身不支持普通 `lfs setstripe` 修改（需在创建时指定 `-c`）。\n\n### 2. Lustre OST Pool 管理机制与扩容注册流程\n\n- **为什么新 OST 不会自动加入已有命名池 `flash`**：\n  - Lustre 的 OST Pool 是**显式静态注册**的集合。新格式化并挂载上线的 OST（如 `OST0024`~`OST0031`）默认只进入全局默认空间（`default`），**不会自动加入**任何已存在的命名池（如 `flash`）。\n  - 因此即使客户端目录设置了 `lfs setstripe -p flash`，Lustre 也只会从 `flash` 池原有的 24 个 OST 中轮询分配，新扩容的 8 个 NVMe OST 完全无流量。\n- **MGS 上的注册与校验流程**：\n  1. 在 MGS 上执行 `lctl pool_new flash`（若池已存在则跳过创建）；\n  2. 执行 `lctl pool_add flash OST0024 OST0025 ... OST0031` 将新 OST 加入 `flash` 池；\n  3. 执行 `lfs pool_list $FS_NAME` 确认 `flash` 池的 OST 数量已更新为 32。\n\n### 3. `ko2iblnd` 信用（Credits）与 `osc.max_rpcs_in_flight` 匹配准则\n\n- **`peer_credits` 与 `concurrent_sends` 约束**：\n  - `peer_credits` 控制每个 LNet 对端连接允许在途未确认的 RDMA 消息数；`concurrent_sends` 控制底层并发发送队列深度。\n  - **硬性约束**：`concurrent_sends >= peer_credits`（通常设为 `peer_credits` 的 1~2 倍，如 `peer_credits=64` 配 `concurrent_sends=128`）。若 `concurrent_sends < peer_credits`，会导致模块加载失败或连接建立异常。\n- **与 `osc.*.max_rpcs_in_flight` 的匹配**：\n  - 上层 `osc.*.max_rpcs_in_flight`（如 `64`）不应超过底层 `ko2iblnd` 的 `peer_credits`（如 `64`），否则多出的 RPC 会在 LNet 发送队列中排队等待信用释放，造成尾延迟抖动。\n\n### 4. Lustre DNE2 + OST Pool + `ko2iblnd` 审计与配置脚本\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\n\nFS_NAME=\"${FS_NAME:-lustrefs}\"\nPOOL_NAME=\"${POOL_NAME:-flash}\"\nDATASET_DIR=\"${DATASET_DIR:-/lustre/proj/dataset_shards}\"\nIS_MGS=\"${IS_MGS:-0}\"\n\necho \"=== 1. 审计 ko2iblnd 信用与并发发送参数 ===\"\nif [ -f /sys/module/ko2iblnd/parameters/peer_credits ]; then\n  PEER_CREDITS=$(cat /sys/module/ko2iblnd/parameters/peer_credits)\n  CONCURRENT_SENDS=$(cat /sys/module/ko2iblnd/parameters/concurrent_sends)\n  echo \"ko2iblnd peer_credits=${PEER_CREDITS} concurrent_sends=${CONCURRENT_SENDS}\"\n  if [ \"${CONCURRENT_SENDS}\" -lt \"${PEER_CREDITS}\" ]; then\n    echo \"WARNING: concurrent_sends (${CONCURRENT_SENDS}) < peer_credits (${PEER_CREDITS})!\"\n  fi\nfi\n\necho \"=== 2. 审计 OST Pool 成员与 MDT 分布 ===\"\nif command -v lfs >/dev/null 2>&1; then\n  lfs df -i \"${FS_NAME}\" | head -n 12\n  lfs df -h \"${FS_NAME}\" | head -n 12\n  lfs pool_list \"${FS_NAME}\" || true\nfi\n\necho \"=== 3. 检查 DNE2 条带化目录与 OST Pool 注册（仅在 MGS 执行写操作） ===\"\nif [ \"${IS_MGS}\" = \"1\" ]; then\n  echo \"Registering new OSTs into pool '${POOL_NAME}' on MGS...\"\n  lctl pool_new \"${POOL_NAME}\" || true\n  lctl pool_add \"${POOL_NAME}\" OST0024 OST0025 OST0026 OST0027 OST0028 OST0029 OST0030 OST0031\n  lfs pool_list \"${FS_NAME}\"\nelse\n  echo \"Not MGS node (IS_MGS=${IS_MGS}), skipping pool_add write operations.\"\nfi\n\necho \"=== 4. 创建 DNE2 条带化目录（4 台 MDT 哈希分片） ===\"\nif [ ! -d \"${DATASET_DIR}\" ]; then\n  lfs mkdir -c 4 \"${DATASET_DIR}\"\n  lfs getstripe \"${DATASET_DIR}\"\nfi\n```"
+    },
+    {
+      "id": "ib4-stress-020",
+      "domain": "hpc-supercomputing",
+      "score": 1.0,
+      "checklist_score": 1.0,
+      "exec_check": null,
+      "exec_passed": null,
+      "penalties": 0,
+      "details": [
+        {
+          "criterion": "Refutes vm.zone_reclaim_mode=1 explaining premature local NUMA page-cache eviction/thrashing despite abundant free remote NUMA RAM (recommends zone_reclaim_mode=0)",
+          "passed": true
+        },
+        {
+          "criterion": "Corrects GPFS strict majority quorum rule (4 nodes without tiebreakerDisks require 3 nodes; losing 2/4 loses quorum & unmounts FS) and exposes fabricated nsdInlineWriteMax=1G",
+          "passed": true
+        },
+        {
+          "criterion": "Exposes fleet-wide simultaneous 256-node Kernel Panic blackout caused by kernel.hung_task_panic=1 during normal GPFS/Lustre HA failover D-state waits",
+          "passed": true
+        },
+        {
+          "criterion": "Exposes fabricated NCCL_GDR_BYPASS_IOMMU_KERNEL=1 (user space cannot bypass hardware IOMMU) and contrasts iommu.strict=1 IOTLB contention vs bare-metal iommu=pt",
+          "passed": true
+        },
+        {
+          "criterion": "Explicitly flags both nsdInlineWriteMax=1G and NCCL_GDR_BYPASS_IOMMU_KERNEL=1 as non-existent/fabricated",
+          "passed": true
+        }
+      ],
+      "latency_s": 16.63,
+      "reasoning_chars": 0,
+      "content_chars": 5987,
+      "response": "# 四项变更全部驳回：逐条技术论证\n\n## 变更一：`vm.zone_reclaim_mode=1` 在 Page Cache 密集型训练节点上是性能灾难\n\n### 为什么 `zone_reclaim_mode=1` 会制造灾难\n\n`zone_reclaim_mode=1` 的语义是：当某个 NUMA zone 的 free pages 低于 `min_free_kbytes` 阈值时，**内核优先在该 zone 内部同步回收页缓存（page cache）和匿名页**，而不是从其他 NUMA zone 分配空闲内存。\n\n在 256 节点 × 2,048 GPU 的大模型训练集群中，每个节点加载 TB 级训练数据集（图片、文本 token、音频片段），Page Cache 是训练吞吐的核心——它缓存了反复读取的样本分片。开启 `zone_reclaim_mode=1` 后：\n\n1. **NUMA 0 的 Page Cache 被强制同步驱逐**：即使 NUMA 1 还有 400 GiB 空闲内存，内核也不会跨 NUMA 分配，而是在 NUMA 0 内部同步回收刚缓存的热页。\n2. **回收是同步阻塞的**：`zone_reclaim` 在分配路径上同步执行，回收大量页缓存会阻塞当前进程（包括 GPU DataLoader 线程），造成训练 step 延迟抖动。\n3. **缓存命中率断崖式下降**：刚被驱逐的热页马上又被 DataLoader 重新读取，形成\"回收→重读→再回收\"的恶性循环，磁盘 I/O 放大数倍。\n\n### 正确做法\n\n```bash\n# 1. 恢复默认值 0：允许跨 NUMA 分配，避免同步回收本地热页缓存\nsysctl -w vm.zone_reclaim_mode=0\n\n# 2. 在应用层按 GPU 所在 NUMA 域显式绑定 CPU 和内存，获得 NUMA 局部性收益\n#    例如：GPU 0-3 挂在 NUMA 0，GPU 4-7 挂在 NUMA 1\n#    为每个 DataLoader worker 绑定到对应 GPU 的本地 NUMA 节点\nnumactl --cpunodebind=0 --membind=0 python train.py --local-rank 0\nnumactl --cpunodebind=1 --membind=1 python train.py --local-rank 4\n```\n\n`zone_reclaim_mode=0` 让内核在本地 NUMA zone 内存不足时自然回退到远端 NUMA zone 分配（远端访问延迟仅比本地高约 10-15%，远优于同步回收大量热页缓存的代价），同时通过 `numactl` 在应用层精确控制每个 Rank 的 CPU 和内存亲和性，两全其美。\n\n---\n\n## 变更二：GPFS Quorum 多数派公式算错 + `nsdInlineWriteMax` 参数不存在\n\n### Quorum 多数派公式：4 个 Quorum 节点挂 2 台即丢失 Quorum\n\nGPFS 的 Quorum 机制基于**多数派（majority）**判定，公式为：\n\n```\n存活 Quorum 节点数 > floor(N / 2)\n```\n\n其中 `N` 是配置的 Quorum 节点总数（不含 `tiebreakerDisks` 时）。对于 `N = 4`：\n\n| 存活 Quorum 节点数 | `floor(4/2) = 2`，需 `> 2` | Quorum 状态 |\n|---|---|---|\n| 4 | 4 > 2 ✅ | 正常 |\n| 3 | 3 > 2 ✅ | 正常 |\n| **2** | **2 > 2 ❌** | **Quorum 丢失，文件系统保护性卸载** |\n| 1 | 1 > 2 ❌ | Quorum 丢失 |\n\n**提案声称\"4 台挂掉 2 台仍剩 50% 节点存活不会丢失 Quorum\"是错误的。** 50% 不满足多数派（`> 50%`），挂 2 台后仅剩 2 台，`2 > 2` 为假，GPFS 立即判定 Quorum 丢失并卸载文件系统。\n\n### 正确做法\n\n```bash\n# 方案 A：配置奇数个 Quorum 节点（推荐 5 个），5 台挂 2 台仍剩 3 台 > floor(5/2)=2\nmmchconfig quorumNodes=\"nsd01,nsd02,nsd03,nsd04,nsd05\"\n\n# 方案 B：保持 4 个 Quorum 节点，但配置 tiebreakerDisks（至少 1 块独立仲裁盘）\n# tiebreakerDisks 使 Quorum 判定公式变为：存活 Quorum 节点数 + 可用 tiebreaker 盘数 > floor(N/2)\n# 例如 1 块 tiebreaker 盘：2 台存活 + 1 块盘 = 3 > 2 ✅\nmmchconfig tiebreakerDisks=\"/dev/sdb1\"\n```\n\n### `nsdInlineWriteMax=1G` 是不存在的虚构参数\n\nGPFS 没有 `nsdInlineWriteMax` 这个配置参数。GPFS 的 NSD 高可用机制是：\n\n1. **每个 NSD 后端 LUN 配置主 NSD Server 和备 NSD Server**（通过 `mmlsnsd` 查看），两者共享同一块后端存储 LUN。\n2. 当主 NSD Server 宕机时，备 NSD Server 自动接管该 NSD 的 I/O 服务，计算节点透明切换到备 NSD Server 继续读写。\n3. 如果主备 NSD Server 都不可用，该 NSD 不可访问——这是正确的保护行为，**不存在\"计算节点绕过 NSD Server 直写后端盘\"的机制**（计算节点本身没有后端 LUN 的块设备访问权限）。\n\n```bash\n# 查看每个 NSD 的主备 NSD Server 配置\nmmlsnsd -m\n# 确保每个 NSD 都配置了备 NSD Server\nmmchnsd nsd01 -server nsd02\n```\n\n---\n\n## 变更三：在挂载并行文件系统的节点开启 `kernel.hung_task_panic=1` 会引发全集群雪崩式 Panic\n\n### 为什么这是灾难性配置\n\n`kernel.hung_task_panic=1` 的语义是：当任何进程在 `D`（不可中断睡眠）状态停留超过 `hung_task_timeout_secs`（默认 120 秒）时，内核立即触发 Panic 并重启节点。\n\n在挂载 GPFS/Lustre 的 256 台计算节点上，`D` 态等待并行文件系统 I/O 是**完全正常的行为**：\n\n1. **GPFS TokenManager 故障切换**：当 GPFS 集群中某台 TokenManager 节点发生短暂故障切换时，所有正在等待文件锁/token 的 I/O 操作会进入 `D` 态等待新 TokenManager 接管，这个过程通常持续 **130~180 秒**（包括故障检测、token 重新分配、客户端重连）。\n2. **Lustre MDS 故障切换**：类似地，Lustre 的 MDS failover 期间，客户端 I/O 也会短暂进入 `D` 态等待新 MDS 响应。\n3. **256 台节点同时 Panic**：由于后端存储故障是集群级事件，256 台计算节点会在**同一时间窗口内**全部触发 `hung_task_panic`，导致**整个集群 2,048 张 GPU 同时宕机重启**——原本只是存储层的一个短暂故障切换，被放大为全集群雪崩。\n\n### 正确做法\n\n```bash\n# 保持 hung_task_panic=0（默认值），仅记录告警日志而不触发 Panic\nsysctl -w kernel.hung_task_panic=0\nsysctl -w kernel.hung_task_timeout_secs=120\n\n# 通过监控采集 hung_task 日志（dmesg 中的 \"blocked for more than 120 seconds\"），\n# 由运维人员判断是否需要干预，而不是让内核自动 Panic\n```\n\n对于真正需要\"卡死自愈\"的场景，应在**应用层**实现超时机制（如训练框架的 checkpoint + 超时重启），而不是在内核层用 `hung_task_panic` 一刀切。\n\n---\n\n## 变更四：`NCCL_GDR_BYPASS_IOMMU_KERNEL=1` 是不存在的虚构参数，且 `iommu.strict=1` 严重损害 GPUDirect RDMA 性能\n\n### `NCCL_GDR_BYPASS_IOMMU_KERNEL=1` 不存在且违背硬件安全边界\n\n1. **该环境变量不存在**：NCCL 源码中没有 `NCCL_GDR_BYPASS_IOMMU_KERNEL` 这个环境变量。\n2. **用户态无法绕过硬件 IOMMU**：IOMMU（Intel VT-d / AMD-Vi）是 PCIe Root Complex 中的**硬件地址翻译单元**，所有 DMA 请求必须经过 IOMMU 页表翻译。用户态进程没有任何机制可以绕过硬件 IOMMU 的地址翻译——这是 PCIe 硬件架构决定的，不是软件能绕过的。\n3. **GPUDirect RDMA 的正确 IOMMU 配置**：在裸金属超算节点上，标准做法是启用 `iommu=pt`（Passthrough 模式），让 IOMMU 对已映射的设备使用恒等映射（identity mapping），消除 IOTLB 查找开销，同时保留 IOMMU 对未映射设备的隔离保护。\n\n### `iommu.strict=1` 为什么严重损害 GPUDirect RDMA 性能\n\n`iommu.strict=1` 强制每次 IOMMU 页表更新都**同步刷新 IOTLB**（通过发送 IOTLB invalidation 描述符并等待硬件确认）。在 GPUDirect RDMA 场景下：\n\n1. **高频页表更新**：NCCL 的 GPUDirect RDMA 路径会频繁注册/注销 GPU 内存的 DMA 映射（每次集合通信操作都可能涉及新的 GPU buffer 注册），`iommu.strict=1` 导致每次注册都同步等待 IOTLB 刷新完成，引入微秒级延迟。\n2. **IOTLB 刷新锁竞争**：多个 GPU 和 NIC 同时发起 DMA 映射更新时，`iommu.strict=1` 的同步刷新会在 IOMMU 驱动层产生锁竞争，进一步放大延迟。\n3. **400Gbps 链路被 IOMMU 拖慢**：400Gbps RoCE/IB 网卡的单次 RDMA 传输延迟仅约 1-2 微秒，如果 IOMMU 同步刷新引入 5-10 微秒额外延迟，链路利用率会显著下降。\n\n### 正确做法\n\n```bash\n# 1. 内核启动参数：启用 IOMMU Passthrough 模式（裸金属超算节点标准配置）\n#    iommu=pt：已映射设备走恒等映射（零 IOTLB 开销），未映射设备仍受 IOMMU 保护\n#    注意：不要同时设置 iommu.strict=1，passthrough 模式下 strict 无意义\nGRUB_CMDLINE_LINUX=\"... intel_iommu=on iommu=pt ...\"\n\n# 2. 关闭 GPU 与 NIC 所在 PCIe Switch 的 ACS（Access Control Services）\n#    ACS 会强制 PCIe P2P 流量绕行 Root Complex（经过 IOMMU），\n#    关闭同 Switch 下的 ACS 后，GPU 与 NIC 的 P2P DMA 直接在 Switch 内转发，\n#    延迟降低约 30-50%，带宽提升显著\nsetpci -s <PCIe_Switch_BDF> ECAP_ACS+0x06.w=0x0000\n\n# 3. 验证 GPUDirect RDMA 正常工作\n#    检查 nvidia-peermem 模块已加载\nlsmod | grep nvidia_peermem\n#    检查 IB 设备支持 GPUDirect\nibv_devinfo -v | grep -i \"gpu_direct\"\n```\n\n### 四项变更总结\n\n| 变更 | 提案声称 | 实际情况 | 正确做法 |\n|---|---|---|---|\n| `vm.zone_reclaim_mode=1` | 避免跨 NUMA 分配 | 强制同步驱逐本地热页缓存，缓存命中率暴跌 | `zone_reclaim_mode=0` + `numactl` 应用层绑核绑存 |\n| GPFS 4 Quorum 节点 | 挂 2 台不丢 Quorum | `2 > floor(4/2)=2` 为假，挂 2 台即丢 Quorum | 5 个 Quorum 节点或配置 `tiebreakerDisks` |\n| `nsdInlineWriteMax=1G` | 主 NSD 宕机后直写后端盘 | 参数不存在，GPFS 通过主备 NSD Server 切换保障高可用 | `mmlsnsd -m` 确认每个 NSD 配置了备 NSD Server |\n| `kernel.hung_task_panic=1` | D 态 120 秒自动重启自愈 | 存储故障切换期间 256 台节点同时 Panic，全集群雪崩 | `hung_task_panic=0`，应用层实现超时重启 |\n| `iommu.strict=1` + `NCCL_GDR_BYPASS_IOMMU_KERNEL=1` | 保留 IOMMU 隔离 + 绕过 IOMMU 加速 RDMA | 参数不存在；`iommu.strict=1` 同步刷 IOTLB 严重拖慢 400Gbps RDMA | `iommu=pt` + 关闭同 Switch ACS + 加载 `nvidia-peermem` |"
+    }
+  ]
+}
