@@ -875,10 +875,10 @@
       </button>
       <div class="logo">IL</div>
       <span class="brand-name">Infra-LLM</span>
-      <button type="button" class="status-group" id="btn-status-modal" title="查看模型健康与 InfraBench 100 题纯权重零 RAG 基准">
+      <button type="button" class="status-group" id="btn-status-modal" title="查看模型健康与 InfraBench 120 题纯权重零 RAG 基准">
         <span class="st-item"><span class="dot" id="dot-base"></span>Base 122B</span>
         <span class="st-item"><span class="dot" id="dot-final"></span>v5 122B</span>
-        <span class="hide-sm" style="color:var(--accent);font-weight:600;">91.4%</span>
+        <span class="hide-sm" style="color:var(--accent);font-weight:600;">97.0%</span>
       </button>
     </div>
     <div class="nav-actions">
@@ -1085,11 +1085,13 @@
     let i = 0;
 
     while (i < lines.length) {
+      const startI = i;
       const line = lines[i];
 
-      const fenceMatch = line.match(/^[ \t]*```([a-zA-Z0-9_+-]*)[ \t]*$/);
+      const fenceMatch = line.match(/^[ \t]*```([^\n]*)$/);
       if (fenceMatch) {
-        const lang = fenceMatch[1] || "text";
+        const info = (fenceMatch[1] || "").trim();
+        const lang = (info.split(/\s+/)[0] || "text").replace(/[^a-zA-Z0-9_.+-]/g, "") || "text";
         const codeLines = [];
         i++;
         while (i < lines.length && !/^[ \t]*```[ \t]*$/.test(lines[i])) {
@@ -1107,10 +1109,16 @@
       if (!line.trim()) { i++; continue; }
       if (/^[-*_]{3,}\s*$/.test(line.trim())) { html += "<hr />"; i++; continue; }
 
-      const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+      const hMatch = line.match(/^(#{1,6})\s+(.*)$/);
       if (hMatch) {
-        const lvl = hMatch[1].length;
-        html += `<h${lvl}>${renderInline(hMatch[2])}</h${lvl}>`;
+        const lvl = Math.min(hMatch[1].length, 4);
+        const hText = hMatch[2].trim();
+        if (hText) {
+          html += `<h${lvl}>${renderInline(hText)}</h${lvl}>`;
+        } else {
+          // Streaming partial heading like "### " before title tokens arrive
+          html += `<p>${escapeHtml(line)}</p>`;
+        }
         i++;
         continue;
       }
@@ -1167,7 +1175,7 @@
         i < lines.length &&
         lines[i].trim() &&
         !/^[ \t]*```/.test(lines[i]) &&
-        !/^#{1,4}\s+/.test(lines[i]) &&
+        !/^#{1,6}\s+/.test(lines[i]) &&
         !/^\s*[-*+]\s+/.test(lines[i]) &&
         !/^\s*\d+\.\s+/.test(lines[i]) &&
         !/^\s*>\s?/.test(lines[i])
@@ -1175,7 +1183,13 @@
         pLines.push(lines[i]);
         i++;
       }
+      // Ironclad progress invariant: never spin if an unrecognized line tripped a lookahead guard
+      if (pLines.length === 0) {
+        pLines.push(lines[i]);
+        i++;
+      }
       html += `<p>${pLines.map(renderInline).join("<br />")}</p>`;
+      if (i <= startI) i = startI + 1;
     }
     return html;
   }
@@ -1696,19 +1710,23 @@
     $("welcome").style.display = "none";
 
     sess.turns.forEach((turn) => {
-      turnsEl.appendChild(createTurnDOM(sess.id, turn));
-      turn.targets.forEach((k) => {
-        const resp = turn.responses[k];
-        if (resp) {
-          updateCardUI(turn.id, k, resp, true);
-          // Auto-resume any unfinished server-side job after page reload or session switch!
-          const ctrlKey = `${sess.id}:${turn.id}:${k}`;
-          if (!resp.done && resp.jobId && !state.activeControllers.has(ctrlKey)) {
-            attachToJob(sess, turn, k, resp);
+      try {
+        turnsEl.appendChild(createTurnDOM(sess.id, turn));
+        (turn.targets || []).forEach((k) => {
+          const resp = turn.responses && turn.responses[k];
+          if (resp) {
+            updateCardUI(turn.id, k, resp, true);
+            // Auto-resume any unfinished server-side job after page reload or session switch!
+            const ctrlKey = `${sess.id}:${turn.id}:${k}`;
+            if (!resp.done && resp.jobId && !state.activeControllers.has(ctrlKey)) {
+              attachToJob(sess, turn, k, resp);
+            }
           }
-        }
-      });
-      updateTurnDelta(turn);
+        });
+        updateTurnDelta(turn);
+      } catch (err) {
+        console.error("[arena] failed to render saved turn:", err);
+      }
     });
   }
 
@@ -2234,7 +2252,7 @@
   }
 
   function updateParamSummary() {
-    const modeMap = { both: "双模型", final: "仅 v4", base: "仅 Base" };
+    const modeMap = { both: "双模型", final: "仅 v5", base: "仅 Base" };
     const mode = modeMap[$("sel-mode").value] || "双模型";
     const maxTok = $("sel-max-tokens").value;
     const tb = parseInt($("sel-think-budget").value, 10);
