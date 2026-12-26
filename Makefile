@@ -8,7 +8,7 @@ help:
 	@echo "scclabs/infra-llm targets:"
 	@echo "  make cluster-status      - Show bz1-dev1 GPU nodes, ResourcePools, and platform releases"
 	@echo "  make check-nodes         - Detailed GPU node taints, conditions, and capacity"
-	@echo "  make check-platform      - List ModelDock, DataDock, TrainTask, InferenceService resources"
+	@echo "  make check-platform      - List ModelDock, DataDock, TrainTask, InferenceDeployment resources"
 	@echo "  make validate-manifests  - Client/server schema dry-run of platform YAML manifests"
 	@echo "  make deploy-arena        - Update Arena ConfigMap and roll out the side-by-side comparison web app"
 
@@ -28,10 +28,10 @@ check-nodes:
 
 check-platform:
 	@echo "=== Platform Helm Releases ==="
-	helm --kube-context $(KUBE_CONTEXT) list -A | grep -E "NAME|training|modeldock|datadock|infersvc|imgbuild|workspace|nodehealth|observability|arcio"
+	helm --kube-context $(KUBE_CONTEXT) list -A | grep -E "NAME|training|modeldock|datadock|inference|infersvc|imgbuild|workspace|nodehealth|observability|arcio"
 	@echo "=== Active Resources ==="
 	kubectl --context $(KUBE_CONTEXT) get workspaces.workspace.scclabs.dev,clustermodelpools,clustermodels,clusterdatasetpools,clusterdatasets 2>/dev/null || true
-	kubectl --context $(KUBE_CONTEXT) get traintasks,inferenceservices,rolloutchannels,modelroutes -A 2>/dev/null || true
+	kubectl --context $(KUBE_CONTEXT) get traintasks,inferencedeployments,httproutes -A 2>/dev/null || true
 
 validate-manifests:
 	@echo "Validating YAML/JSON syntax and CRD schemas against $(KUBE_CONTEXT)..."

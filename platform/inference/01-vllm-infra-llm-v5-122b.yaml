@@ -1,0 +1,119 @@
+# Production High-Throughput vLLM TP=2 PP=3 (6× RTX 5090) FP8 Serving for Infra-LLM v5 (Qwen3.5-122B-A10B)
+# Deployed via scclabs/inference v0.9.0 converged InferenceDeployment CRD (`inference.scclabs.dev/v1alpha1`).
+# Uses TP=2, PP=3 (6× RTX 5090 = 192 GiB VRAM on a single node; 48 layers / 3 = 16 layers/stage,
+# 32 Q heads / 2 = 16, 2 KV heads / 2 = 1 with zero KV replication, ~122 GiB FP8 weights + ~60 GiB KV cache).
+apiVersion: inference.scclabs.dev/v1alpha1
+kind: InferenceDeployment
+metadata:
+  name: infra-llm-v5-122b
+  namespace: infra-llm
+  labels:
+    kueue.x-k8s.io/queue-name: reserved
+    kueue.x-k8s.io/priority-class: ws-reserved
+spec:
+  servingPorts:
+    - 8000
+  volumes:
+    - name: model-weights
+      mountPath: /models
+      subPath: infra-llm-v5/stage-c-merged
+      readOnly: true
+      persistentVolumeClaim:
+        claimName: infra-llm-checkpoints
+        readOnly: true
+  roles:
+    - name: serving
+      replicas: 1
+      image: cr.dev1.bz1.paratera.com:7443/infra-llm/vllm-qwen4:v0.1.0@sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae
+      imagePullPolicy: IfNotPresent
+      command:
+        - vllm
+        - serve
+      args:
+        - /models
+        - --served-model-name=infra-llm-v5-qwen35-122b-a10b
+        - --host=0.0.0.0
+        - --port=8000
+        - --tensor-parallel-size=2
+        - --pipeline-parallel-size=3
+        - --dtype=bfloat16
+        - --quantization=fp8
+        - --max-model-len=32768
+        - --gpu-memory-utilization=0.92
+        - --enable-prefix-caching
+        - --language-model-only
+        - --trust-remote-code
+        - --reasoning-parser=qwen3
+      env:
+        - name: NVIDIA_DISABLE_REQUIRE
+          value: "true"
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: TRANSFORMERS_OFFLINE
+          value: "1"
+        - name: PYTORCH_CUDA_ALLOC_CONF
+          value: "expandable_segments:True"
+        - name: NCCL_IB_DISABLE
+          value: "1"
+        - name: TOKENIZERS_PARALLELISM
+          value: "false"
+      resources:
+        cpu: "48"
+        memory: 480Gi
+        nvidia.com/gpu: "6"
+      shmRatio: "0.2"
+      nodeSelector:
+        nvidia.com/gpu.product: NVIDIA-GeForce-RTX-5090
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      startupProbe:
+        httpGet:
+          path: /health
+          port: 8000
+        initialDelaySeconds: 30
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 240
+      readinessProbe:
+        httpGet:
+          path: /health
+          port: 8000
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 6
+      livenessProbe:
+        httpGet:
+          path: /health
+          port: 8000
+        initialDelaySeconds: 30
+        periodSeconds: 30
+        timeoutSeconds: 10
+        failureThreshold: 6
+  epp:
+    enabled: false
+  expose:
+    gatewayRef:
+      namespace: gateway-system
+      name: shared
+    gatewaySectionName: https
+    hostnames:
+      - v5.infra-llm.dev1.bz1.paratera.com
+    modelNames:
+      - infra-llm/qwen35-122b-a10b
+      - infra-llm-v5-qwen35-122b-a10b
+    match:
+      pathPrefix: /v1
+      modelHeaderName: "-"
+    requestTimeoutSeconds: 900
+  availability:
+    rollout:
+      maxSurge: 0
+      maxUnavailable: 1
+    terminationGracePeriodSeconds: 120
+    preStopSleepSeconds: 15
+    hardwareFaultHealing:
+      autoIsolate: true
+      autoEvict: true

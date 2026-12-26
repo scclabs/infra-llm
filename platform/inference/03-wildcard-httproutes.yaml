@@ -1,0 +1,65 @@
+# Single-level wildcard-TLS (`*.dev1.bz1.paratera.com`) HTTPRoute aliases backed by the
+# scclabs/inference v0.9.0 InferenceDeployment Services (`infra-llm-v5-122b` and `qwen35-122b-base`).
+# Standard OpenAI-compatible clients can call `/v1/*` directly without custom routing headers,
+# while remaining 100% compatible with callers passing `x-infersvc-model` or `X-Gateway-Model-Name`.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: infra-llm-v5-wildcard
+  namespace: infra-llm
+  labels:
+    app.kubernetes.io/name: infra-llm-v5-122b
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: shared
+      namespace: gateway-system
+      sectionName: https
+  hostnames:
+    - infra-llm.dev1.bz1.paratera.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1
+      timeouts:
+        request: 900s
+        backendRequest: 900s
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: infra-llm-v5-122b
+          port: 8000
+          weight: 100
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: infra-llm-base-wildcard
+  namespace: infra-llm
+  labels:
+    app.kubernetes.io/name: qwen35-122b-base
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: shared
+      namespace: gateway-system
+      sectionName: https
+  hostnames:
+    - infra-llm-base.dev1.bz1.paratera.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1
+      timeouts:
+        request: 900s
+        backendRequest: 900s
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: qwen35-122b-base
+          port: 8000
+          weight: 100

@@ -40,7 +40,7 @@ Equally important, this repository serves as a **live dogfooding laboratory** fo
 | Dataset Versioning | `datadock` | `ClusterDatasetPool`, `ClusterDataset`, `Dataset` | [`scclabs/datadock`](https://github.com/scclabs/datadock) |
 | Image Builds | `imgbuild` | `ImageBuild` $\rightarrow$ Harbor (`cr.dev1.bz1.paratera.com:7443`) | [`scclabs/imgbuild`](https://github.com/scclabs/imgbuild) |
 | Distributed Training | `training` | `TrainTask` (PyTorch / Ray / multi-role, Kueue gang, TAS, preflight) | [`scclabs/training`](https://github.com/scclabs/training) |
-| Serving & RL Rollout | `infersvc` | `InferenceService` (`DedicatedTenant` / `RLRollout`), `RolloutChannel`, `ModelRoute` | [`scclabs/infersvc`](https://github.com/scclabs/infersvc) |
+| Serving & RL Rollout | `inference` | `InferenceDeployment` (`inference.scclabs.dev/v1alpha1`, v0.9.0, multi-role + Gateway `HTTPRoute` + GPU fault healing) | [`scclabs/inference`](https://github.com/scclabs/inference) |
 | Node Health & Ops | `nodehealth` / `observability` / `devbox` | `NodeReport`, `MetricsView`, `DevBox` | [`scclabs/nodehealth`](https://github.com/scclabs/nodehealth) |
 
 ## Repository Layout
@@ -63,7 +63,8 @@ infra-llm/
 │   ├── datadock/              # ClusterDataset templates
 │   ├── imgbuild/              # Training/RL container Dockerfile & ImageBuild CRD
 │   ├── training/              # NCCL preflight, SFT, and RLVR TrainTasks
-│   └── infersvc/              # vLLM serving, RLRollout InferenceService, RolloutChannel, ModelRoute
+│   ├── inference/             # Live scclabs/inference v0.9.0 InferenceDeployment & Gateway HTTPRoute manifests
+│   └── infersvc/              # Historical v0.6.1 InferenceService manifests (M1-M6 archive)
 ├── recipes/                   # Concrete ms-swift (SFT) & verl (GRPO) training configurations
 ├── data/                      # Data schemas & deterministic verification gates
 └── eval/                      # Benchmark rubric & scoring methodology
@@ -89,11 +90,11 @@ Trained on `bz1-dev1` via `scclabs` end-to-end (`modeldock` + `datadock` + `imgb
 
 Both **Final `Infra-LLM v5` (`Qwen3.5-122B-A10B`, 6× RTX 5090 `TP=2 PP=3 FP8`)** and **Base `Qwen/Qwen3.5-122B-A10B` (`TP=2 PP=3 FP8`, 6× RTX 5090)** are deployed live on `bz1-dev1` alongside the interactive side-by-side comparison Web Arena with optional privacy-sanitized live Web Search (`🌐 联网搜索`, [`web/`](web/), [`platform/web/arena.yaml`](platform/web/arena.yaml)):
 
-| Service | URL (`agentgateway` HTTPS, `*.dev1.bz1.paratera.com` TLS) | `InferenceService` / Backend |
+| Service | URL (`agentgateway` HTTPS) | `InferenceDeployment` (`v0.9.0`) / Backend |
 | --- | --- | --- |
 | **Side-by-Side Comparison Arena (Web UI)** | `https://infra-llm-arena.dev1.bz1.paratera.com:2233` | `Deployment/infra-llm-arena` + `HTTPRoute/infra-llm-arena` (`Base 122B` vs `Infra-LLM v5 122B`, Zero-RAG default + live web search) |
-| **Final `Infra-LLM v5` (122B) OpenAI API** | `https://infra-llm.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen35-122b-a10b`) | `InferenceService/infra-llm-v5-122b` ([`04b-vllm-infra-llm-v5-122b.yaml`](platform/infersvc/04b-vllm-infra-llm-v5-122b.yaml), vLLM TP=2 PP=3 FP8) |
-| **Base `Qwen/Qwen3.5-122B-A10B` OpenAI API** | `https://infra-llm-base.dev1.bz1.paratera.com:2233/v1` (`x-infersvc-model: infra-llm/qwen35-122b-a10b-base`) | `InferenceService/qwen35-122b-base` ([`04a-vllm-qwen35-122b-base.yaml`](platform/infersvc/04a-vllm-qwen35-122b-base.yaml), vLLM TP=2 PP=3 FP8) |
+| **Final `Infra-LLM v5` (122B) OpenAI API** | `https://infra-llm.dev1.bz1.paratera.com:2233/v1` (wildcard TLS) · `https://v5.infra-llm.dev1.bz1.paratera.com:2233/v1` (`spec.expose`) | `InferenceDeployment/infra-llm-v5-122b` ([`01-vllm-infra-llm-v5-122b.yaml`](platform/inference/01-vllm-infra-llm-v5-122b.yaml), vLLM TP=2 PP=3 FP8) |
+| **Base `Qwen/Qwen3.5-122B-A10B` OpenAI API** | `https://infra-llm-base.dev1.bz1.paratera.com:2233/v1` (wildcard TLS) · `https://base.infra-llm.dev1.bz1.paratera.com:2233/v1` (`spec.expose`) | `InferenceDeployment/qwen35-122b-base` ([`02-vllm-qwen35-122b-base.yaml`](platform/inference/02-vllm-qwen35-122b-base.yaml), vLLM TP=2 PP=3 FP8) |
 
 ## Roadmap
 
