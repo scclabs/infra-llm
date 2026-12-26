@@ -14,6 +14,7 @@ Scores each rollout in [0.0, 1.0]:
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -65,6 +66,26 @@ def _check_exec(kind: str, content: str) -> bool:
             finally:
                 os.unlink(p)
         return True
+    if kind == "python_syntax":
+        py_blocks = [c.strip() for l, c in blocks if l.lower() in ("python", "py")]
+        if not py_blocks:
+            return False
+        try:
+            for b in py_blocks:
+                ast.parse(b)
+            return True
+        except Exception:
+            return False
+    if kind == "json_valid":
+        js_blocks = [c.strip() for l, c in blocks if l.lower() in ("json", "jsonc")]
+        if not js_blocks:
+            return False
+        try:
+            for b in js_blocks:
+                json.loads(b)
+            return True
+        except Exception:
+            return False
     return True
 
 

@@ -24,6 +24,7 @@ data/v4/upstream_hpc/
 data/v5/*.jsonl
 data/v5/packaged/*.jsonl
 data/v5/upstream_git/
+data/v6/
 eval/results/*.progress.jsonl
 eval/results/blind_prompts_*.json
 checkpoints/

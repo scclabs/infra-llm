@@ -1,0 +1,64 @@
+# In-cluster high-throughput dataset packer for Infra-LLM v6 (Qwen3.5-27B).
+# Tokenizes Buckets 1-4 + Neon Textbooks + v7 curated into >= 1.0B exact Qwen3.5
+# 4K-packed WSD CPT blocks, and assembles & syntax-verifies the Stage B Dual-Mode RFT mix.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: v6-dataset-packer
+  namespace: infra-llm
+  labels:
+    kueue.x-k8s.io/queue-name: ondemand
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      annotations:
+        modeldock.scclabs.dev/mounts: '[{"name":"qwen35-27b","version":"v1","mountPath":"/models/qwen35-27b"}]'
+        datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v7","mountPath":"/datasets/v7"}]'
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: packer
+          image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+          command: ["python3", "-u", "/scripts/pack_v6_dataset.py"]
+          env:
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+            - name: TOKENIZERS_PARALLELISM
+              value: "false"
+            - name: V6_BASE_DIR
+              value: "/checkpoints/infra-llm-v6"
+            - name: V7_DIR
+              value: "/datasets/v7"
+            - name: TOKENIZER_DIR
+              value: "/models/qwen35-27b"
+            - name: TARGET_CPT_TOKENS
+              value: "1080000000"
+            - name: MIN_CPT_TOKENS
+              value: "1000000000"
+            - name: PACK_MODE
+              value: "all"
+          resources:
+            requests:
+              cpu: "8"
+              memory: 32Gi
+            limits:
+              cpu: "16"
+              memory: 64Gi
+          volumeMounts:
+            - name: checkpoints
+              mountPath: /checkpoints
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: checkpoints
+          persistentVolumeClaim:
+            claimName: infra-llm-checkpoints
+        - name: scripts
+          configMap:
+            name: v6-dataset-packer-config

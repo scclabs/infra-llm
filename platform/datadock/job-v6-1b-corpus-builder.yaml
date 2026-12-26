@@ -1,0 +1,75 @@
+# High-throughput 32-CPU / 128Gi RAM in-cluster corpus harvester for Infra-LLM v6 (1.2B+ tokens).
+# Runs on CPU-only `ondemand` queue (0 GPUs — zero disruption to live 122B serving or tenant GPUs).
+# Mounts GPFS `/checkpoints` RWX, DataDock `v7` ROX, ModelDock Qwen3.5 tokenizer ROX, and script ConfigMap.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: v6-1b-corpus-builder
+  namespace: infra-llm
+  labels:
+    app.kubernetes.io/name: v6-1b-corpus-builder
+    kueue.x-k8s.io/queue-name: ondemand
+    kueue.x-k8s.io/priority-class: ws-ondemand
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: v6-1b-corpus-builder
+        kueue.x-k8s.io/queue-name: ondemand
+        kueue.x-k8s.io/priority-class: ws-ondemand
+      annotations:
+        datadock.scclabs.dev/mounts: '[{"name":"infra-cot-sft","version":"v7","mountPath":"/datasets/v7"}]'
+        modeldock.scclabs.dev/mounts: '[{"name":"qwen35-122b-a10b","version":"v1","mountPath":"/models/qwen35-122b"}]'
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: harvester
+          image: cr.dev1.bz1.paratera.com:7443/infra-llm/train-qwen4:v0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "/config/build_v6_1b_corpus.py"]
+          env:
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: OUT_ROOT
+              value: "/checkpoints/infra-llm-v6"
+            - name: TMP_WORKDIR
+              value: "/checkpoints/infra-llm-v6/tmp_work"
+            - name: CONFIG_DIR
+              value: "/config"
+            - name: V7_CPT_PATH
+              value: "/datasets/v7/cpt_v5_massive.jsonl"
+            - name: TOKENIZER_PATH
+              value: "/models/qwen35-122b"
+            - name: HF_MIRROR
+              value: "https://hf-mirror.com"
+            - name: NVIDIA_VISIBLE_DEVICES
+              value: "void"
+          resources:
+            requests:
+              cpu: "8"
+              memory: 32Gi
+            limits:
+              cpu: "16"
+              memory: 64Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: checkpoints
+              mountPath: /checkpoints
+            - name: config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: checkpoints
+          persistentVolumeClaim:
+            claimName: infra-llm-checkpoints
+        - name: config
+          configMap:
+            name: v6-corpus-builder-config

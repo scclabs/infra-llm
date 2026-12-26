@@ -1,0 +1,29 @@
+# Declarative ModelSyncJob to fetch Qwen/Qwen3.5-27B (27B Dense, BF16, Apache-2.0, ~54 GiB)
+# from ModelScope domestic CDN into ModelDock's `public-vast` all-flash pool and register
+# ClusterModel `qwen35-27b:v1` for Infra-LLM v6 full-parameter 1B+ token Mid-Training.
+apiVersion: modeldock.scclabs.dev/v1alpha1
+kind: ModelSyncJob
+metadata:
+  name: sync-qwen35-27b-v1
+  namespace: modeldock-system
+spec:
+  modelName: qwen35-27b
+  displayName: Qwen3.5-27B (Dense 27B, BF16, Apache-2.0)
+  category: VLM
+  artifactType: FullWeight
+  poolRef: public-vast
+  version: v1
+  setDefault: true
+  serviceAccountName: modeldock-publisher
+  ttlSecondsAfterFinished: 86400
+  options:
+    concurrency: 8
+    dedup: true
+  source:
+    provider: ModelScope
+    repoID: Qwen/Qwen3.5-27B
+    revision: master
+  rwVolumeSource:
+    nfs:
+      server: cs1.vast1.bz1.paratera.com
+      path: /dev1/fs1/pvc-bc89eddd-d7c3-415c-9132-1793ac685027
